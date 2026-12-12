@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.1-mirror657.2 (2026-12-12)
+
+> Fork release of [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox),
+> branch `mirror657`, on top of `0.3.1-mirror657.1`.
+
+### Added
+
+- Live words over MQTT. With the new `stt_mqtt_live_words` option (off by
+  default), the realtime Speech-to-Text entity publishes the words Soniox
+  hears so far while the user speaks, through Home Assistant's own MQTT
+  integration, on the topic of the new `stt_mqtt_topic` option (default
+  `soniox/live`). A display can then show the words from the session Home
+  Assistant already runs, instead of opening a second Soniox session with a
+  key of its own and paying for the same audio twice.
+  - Each session publishes small JSON messages: a `start`, its current text
+    and an `end`. The text holds the final tokens plus the current non-final
+    ones, joined as the transcript is, and goes out at most every 100 ms; a
+    change inside that window still goes out when it closes. The `end` comes
+    on every exit path, also on an error or a cancelled turn, and carries the
+    transcript the session returns and the reason it ended. The README's fork
+    section gives the format.
+  - The messages use QoS 0 and no retain flag. They carry text only, never
+    audio.
+  - Nothing is published while MQTT is not set up, and the async entity never
+    publishes. A broker that fails or hangs never delays or fails the turn:
+    one background task per session publishes, and a refused message logs one
+    debug line, `Soniox live words not published on …`.
+- The options form refuses a topic with the wildcards `+` or `#`, or one that
+  starts with `$`, and saves `soniox/live` for an empty topic.
+
+### Changed
+
+- `manifest.json` lists `mqtt` in `after_dependencies`, so where MQTT is set
+  up it is loaded before this integration. The integration still works
+  without MQTT.
+
 ## 0.3.1-mirror657.1 (2026-12-12)
 
 > Fork release of [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox),

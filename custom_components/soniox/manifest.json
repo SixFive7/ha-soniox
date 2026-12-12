@@ -1,7 +1,7 @@
 {
   "domain": "soniox",
   "name": "Soniox",
-  "after_dependencies": ["assist_pipeline"],
+  "after_dependencies": ["assist_pipeline", "mqtt"],
   "codeowners": ["@TomGrozev"],
   "config_flow": true,
   "dependencies": [],
@@ -10,5 +10,5 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/TomGrozev/ha-soniox/issues",
   "requirements": [],
-  "version": "0.3.1-mirror657.1"
+  "version": "0.3.1-mirror657.2"
 }

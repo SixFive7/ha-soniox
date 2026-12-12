@@ -25,6 +25,7 @@ from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
+    TextSelector,
 )
 
 from .catalog import (
@@ -45,6 +46,8 @@ from .const import (
     CONF_STT_LANGUAGE_IDENTIFICATION,
     CONF_STT_MAX_COMMAND_SECONDS,
     CONF_STT_MODEL,
+    CONF_STT_MQTT_LIVE_WORDS,
+    CONF_STT_MQTT_TOPIC,
     CONF_STT_SONIOX_ENDS_TURN,
     CONF_STT_WAKE_WORD_GUARD,
     CONF_TTS_AUDIO_FORMAT,
@@ -62,6 +65,8 @@ from .const import (
     DEFAULT_STT_LANGUAGE_IDENTIFICATION,
     DEFAULT_STT_MAX_COMMAND_SECONDS,
     DEFAULT_STT_MODEL,
+    DEFAULT_STT_MQTT_LIVE_WORDS,
+    DEFAULT_STT_MQTT_TOPIC,
     DEFAULT_STT_SONIOX_ENDS_TURN,
     DEFAULT_STT_WAKE_WORD_GUARD,
     DEFAULT_TTS_AUDIO_FORMAT,
@@ -80,6 +85,7 @@ from .const import (
     SUPPORTED_LANGUAGES,
     TTS_MODELS,
     endpoints_for_region,
+    is_valid_publish_topic,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -313,7 +319,26 @@ class SonioxOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Show / save the options form."""
+        errors: dict[str, str] = {}
         if user_input is not None:
+            saved = self.config_entry.options
+            # A form without the live-words fields keeps the saved values; an
+            # empty topic means the default one.
+            live_words = user_input.get(CONF_STT_MQTT_LIVE_WORDS)
+            if live_words is None:
+                live_words = saved.get(
+                    CONF_STT_MQTT_LIVE_WORDS, DEFAULT_STT_MQTT_LIVE_WORDS
+                )
+            topic = user_input.get(CONF_STT_MQTT_TOPIC)
+            if topic is None:
+                topic = saved.get(CONF_STT_MQTT_TOPIC, DEFAULT_STT_MQTT_TOPIC)
+            topic = str(topic).strip() or DEFAULT_STT_MQTT_TOPIC
+            # A topic that MQTT refuses would silently publish nothing.
+            if not is_valid_publish_topic(topic):
+                errors[CONF_STT_MQTT_TOPIC] = "invalid_topic"
+        if user_input is not None and not errors:
+            user_input[CONF_STT_MQTT_LIVE_WORDS] = bool(live_words)
+            user_input[CONF_STT_MQTT_TOPIC] = topic
             for key, default in (
                 (CONF_TTS_SAMPLE_RATE, DEFAULT_TTS_SAMPLE_RATE),
                 (CONF_MAX_ENDPOINT_DELAY_MS, DEFAULT_MAX_ENDPOINT_DELAY_MS),
@@ -353,9 +378,11 @@ class SonioxOptionsFlow(OptionsFlow):
             user_input[CONF_STT_LANGUAGE_IDENTIFICATION] = bool(identification)
             return self.async_create_entry(title="", data=user_input)
 
-        opts = self.config_entry.options
+        opts: Mapping[str, Any] = self.config_entry.options
+        if user_input is not None:
+            # Show the form again with the values just entered.
+            opts = {**opts, **user_input}
         voice_options: list[SelectOptionDict] = []
-        errors: dict[str, str] = {}
         self._speed_model: CatalogModel | None = None
 
         try:
@@ -530,6 +557,16 @@ class SonioxOptionsFlow(OptionsFlow):
                     CONF_STT_HOME_CONTEXT, DEFAULT_STT_HOME_CONTEXT
                 ),
             ): BooleanSelector(),
+            vol.Optional(
+                CONF_STT_MQTT_LIVE_WORDS,
+                default=opts.get(
+                    CONF_STT_MQTT_LIVE_WORDS, DEFAULT_STT_MQTT_LIVE_WORDS
+                ),
+            ): BooleanSelector(),
+            vol.Optional(
+                CONF_STT_MQTT_TOPIC,
+                default=opts.get(CONF_STT_MQTT_TOPIC, DEFAULT_STT_MQTT_TOPIC),
+            ): TextSelector(),
             vol.Optional(
                 CONF_TTS_MODEL,
                 default=opts.get(CONF_TTS_MODEL, DEFAULT_TTS_MODEL),

@@ -50,6 +50,8 @@
           "stt_max_command_seconds": "Maximum command length (s)",
           "stt_wake_word_guard": "Keep listening after a wake-word leftover",
           "stt_home_context": "Send home names to Soniox (exposed entities, aliases, areas and floors)",
+          "stt_mqtt_live_words": "Publish live words over MQTT",
+          "stt_mqtt_topic": "MQTT topic for the live words",
           "tts_model": "TTS model",
           "tts_voice": "Default TTS voice",
           "tts_language": "Default TTS language",
@@ -62,12 +64,15 @@
           "stt_language_identification": "Let Soniox detect the spoken language. Extra language hints still apply as a prior when this is on.",
           "stt_soniox_ends_turn": "Soniox endpoint detection alone decides when you have finished speaking, so a pause mid-sentence no longer cuts you off. Needs Home Assistant 2026.5 or newer and applies to the realtime Speech-to-Text entity. Turn off to let Home Assistant's silence detection end the turn as well, as before.",
           "stt_max_command_seconds": "While Soniox ends the turn, the turn ends with what was heard after this much audio, even when Soniox has not detected the end of speech.",
-          "stt_wake_word_guard": "While Soniox ends the turn: when the first thing Soniox hears is one short word that ends within 1.5 seconds, often the tail of the wake word, a pause after it does not end the turn. If nothing more is said within the STT endpoint max delay, the turn ends with that word."
+          "stt_wake_word_guard": "While Soniox ends the turn: when the first thing Soniox hears is one short word that ends within 1.5 seconds, often the tail of the wake word, a pause after it does not end the turn. If nothing more is said within the STT endpoint max delay, the turn ends with that word.",
+          "stt_mqtt_live_words": "While the realtime Speech-to-Text entity listens, publish the words Soniox hears so far through Home Assistant's MQTT integration, so a display can show them as they are spoken: a start, the current text at most every 100 ms and an end with the final text, as JSON. Text only, never audio; QoS 0, not retained. Nothing is published while MQTT is not set up. Any client allowed to subscribe to the topic can read the words.",
+          "stt_mqtt_topic": "The topic of those messages, without the wildcards + and #. Empty means soniox/live."
         }
       }
     },
     "error": {
-      "cannot_connect": "Could not refresh the Soniox voice catalog."
+      "cannot_connect": "Could not refresh the Soniox voice catalog.",
+      "invalid_topic": "Enter an MQTT topic without the wildcards + and #, that does not start with $."
     }
   }
 }

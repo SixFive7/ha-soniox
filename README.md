@@ -17,7 +17,9 @@
 [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox) is a fork of
 [TomGrozev/ha-soniox](https://github.com/TomGrozev/ha-soniox) 0.3.1, the
 upstream that the rest of this README describes. Its `mirror657` branch
-changes one thing: **Soniox alone decides when you have finished speaking.**
+changes two things.
+
+**1. Soniox alone decides when you have finished speaking.**
 
 - **Why:** upstream ends the turn when Soniox's endpoint detection fires, but
   Home Assistant's own silence detection keeps running beside it and ends the
@@ -32,11 +34,49 @@ changes one thing: **Soniox alone decides when you have finished speaking.**
   listening after a wake-word leftover* (on; a pause after a lone short first
   word such as "Ja." does not end the turn, see
   [kororos/ha-soniox#1](https://github.com/kororos/ha-soniox/issues/1)).
+
+**2. The words can go out over MQTT while you speak.**
+
+- **Why:** a display beside a voice satellite may want to show your words as
+  you say them, but Home Assistant hands over the text only when the turn is
+  over. Such a display then has to open a Soniox session of its own beside the
+  one Home Assistant runs: two streams of the same audio, billed twice.
+- **What:** with *Publish live words over MQTT* on (off by default), the
+  realtime Speech-to-Text entity publishes what Soniox hears so far through
+  Home Assistant's own MQTT integration, on the topic set in *MQTT topic for
+  the live words* (default `soniox/live`). The display subscribes to the topic
+  and needs no Soniox key. Each session publishes JSON messages like these:
+
+  ```json
+  {"type": "start", "id": "3f9c2a1b", "seq": 0, "entity_id": "stt.soniox_speech_to_text", "language": "nl"}
+  {"type": "text", "id": "3f9c2a1b", "seq": 1, "text": "zet de lamp", "final": "zet de", "lang": "nl"}
+  {"type": "end", "id": "3f9c2a1b", "seq": 4, "text": "zet de lamp aan", "reason": "endpoint detected"}
+  ```
+
+  - `text` holds everything heard so far: Soniox's final tokens and its
+    current non-final ones, joined as the transcript is. `final` is the part
+    Soniox will not change any more. `lang` is the language Soniox identified
+    last, or `""` without language identification.
+  - A `text` message goes out at most every 100 ms. A change that arrives
+    within those 100 ms goes out when they are over.
+  - Every `start` gets one `end`, also when the session fails or Home
+    Assistant cancels it. The `end` carries the transcript that the session
+    returns (`""` when there is none) and the reason it ended: the reason of
+    the debug log line, or `connection failed`, `timed out`, `cancelled` or
+    `error`.
+  - `id` is random for each session, and `seq` counts its messages from 0.
+  - The messages are sent with QoS 0 and without the retain flag. They carry
+    text only, never audio.
+  - Nothing is published while MQTT is not set up. A broker that fails or
+    hangs never delays or fails the voice turn.
+  - Every client that the broker lets subscribe to the topic can read the
+    words.
 - **Install:** in HACS, add `https://github.com/SixFive7/ha-soniox` as the
   custom repository instead of the upstream URL. HACS installs a release or the
   default branch.
 
-See [CHANGELOG.md](CHANGELOG.md) (`0.3.1-mirror657.1`) for the details.
+See [CHANGELOG.md](CHANGELOG.md) (`0.3.1-mirror657.1` and `0.3.1-mirror657.2`)
+for the details.
 
 ---
 
@@ -145,6 +185,8 @@ defaults:
 | Maximum command length (s) | `15` | 5–60 s. While Soniox ends the turn, the turn ends with what was heard after this much audio. |
 | Keep listening after a wake-word leftover | on | While Soniox ends the turn, an endpoint after one short word that ends within the first 1.5 s (often the tail of the wake word) does not end the turn. If nothing more is said within the endpoint max delay, the turn ends with that word. |
 | Send home names to Soniox | off | Sends exposed entity names, aliases, area and floor names as context terms. Because it sends home data to Soniox, it stays off until you enable it. |
+| Publish live words over MQTT | off | Realtime STT. While the user speaks, publishes the words Soniox hears so far through Home Assistant's MQTT integration (format in the fork section above). Text only, QoS 0, not retained. Every client allowed to subscribe to the topic can read the words. |
+| MQTT topic for the live words | `soniox/live` | The topic of those messages. It may not contain the wildcards `+` and `#` or start with `$`. An empty field saves `soniox/live`. |
 | TTS model | `tts-rt-v2` | Soniox real-time TTS model. |
 | Default TTS voice | `Maya` | Any voice from the Soniox catalog (see below). |
 | Default TTS language | `en` | Two-letter ISO code. |
@@ -205,8 +247,10 @@ leftover` shows where the guard kept listening. A
 streaming TTS reply that ends early at a sentence boundary logs
 `text paused at a sentence end; text_end on stream …`, and the
 `first audio frame … after first text` line shows how long the first audio
-took to arrive. If Soniox is unreachable at startup, setup asks Home
-Assistant to retry automatically; if Soniox rejects the stored API key (401),
+took to arrive. When MQTT refuses a live-words message, the session logs
+`Soniox live words not published on …` once, at debug level. If Soniox is
+unreachable at startup, setup asks Home Assistant to retry automatically; if
+Soniox rejects the stored API key (401),
 the integration starts a reauthentication flow so you can enter a new key
 without removing and re-adding the entry.
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.soniox.const import (
@@ -23,6 +24,8 @@ from custom_components.soniox.const import (
     CONF_STT_LANGUAGE_IDENTIFICATION,
     CONF_STT_MAX_COMMAND_SECONDS,
     CONF_STT_MODEL,
+    CONF_STT_MQTT_LIVE_WORDS,
+    CONF_STT_MQTT_TOPIC,
     CONF_STT_SONIOX_ENDS_TURN,
     CONF_STT_WAKE_WORD_GUARD,
     CONF_TTS_AUDIO_FORMAT,
@@ -792,14 +795,14 @@ async def test_options_extra_languages_fall_back_without_runtime_data(
 
 
 async def test_options_stt_fields_group_in_order(hass, aioclient_mock):
-    """STT fields form one group in model → languages → endpoint → home order."""
+    """STT fields form one group: model, languages, endpoint, home, live words."""
     _mock_catalog(aioclient_mock)
     entry = _entry(hass)
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
 
     keys = [marker.schema for marker in result["data_schema"].schema]
-    assert keys[:10] == [
+    assert keys[:12] == [
         CONF_STT_MODEL,
         CONF_STT_ASYNC_MODEL,
         CONF_STT_EXTRA_LANGUAGES,
@@ -810,8 +813,10 @@ async def test_options_stt_fields_group_in_order(hass, aioclient_mock):
         CONF_STT_MAX_COMMAND_SECONDS,
         CONF_STT_WAKE_WORD_GUARD,
         CONF_STT_HOME_CONTEXT,
+        CONF_STT_MQTT_LIVE_WORDS,
+        CONF_STT_MQTT_TOPIC,
     ]
-    assert keys[10] == CONF_TTS_MODEL
+    assert keys[12] == CONF_TTS_MODEL
 
 
 def test_options_strings_have_stt_language_labels():
@@ -840,3 +845,142 @@ def test_options_strings_label_turn_end_options():
             assert step["data"][key]
             assert step["data_description"][key]
 
+
+
+# The base form every save test submits (fields without a saved value).
+_BASE_FORM = {
+    CONF_STT_MODEL: "stt-rt-v6",
+    CONF_STT_ASYNC_MODEL: "stt-async-v6",
+    CONF_TTS_MODEL: "tts-rt-v2",
+    CONF_TTS_VOICE: "Maya",
+    CONF_TTS_LANGUAGE: "en",
+    CONF_TTS_AUDIO_FORMAT: "mp3",
+    CONF_TTS_SAMPLE_RATE: "24000",
+}
+
+
+async def test_options_live_words_default_off_with_default_topic(
+    hass, aioclient_mock
+):
+    """Live words are off by default; the topic is a text box with soniox/live."""
+    _mock_catalog(aioclient_mock)
+    entry = _entry(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+
+    assert result["type"] == "form"
+    switch_field, switch_selector = _boolean_selector(
+        result, CONF_STT_MQTT_LIVE_WORDS
+    )
+    assert switch_field.default() is False
+    assert switch_selector.selector_type == "boolean"
+    topic_field, topic_selector = _selector(result, CONF_STT_MQTT_TOPIC)
+    assert topic_field.default() == "soniox/live"
+    assert topic_selector.selector_type == "text"
+
+
+async def test_options_live_words_persist(hass, aioclient_mock):
+    """Saving stores the switch as a bool and the topic without blanks."""
+    _mock_catalog(aioclient_mock)
+    entry = _entry(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            **_BASE_FORM,
+            CONF_STT_MQTT_LIVE_WORDS: True,
+            CONF_STT_MQTT_TOPIC: " mirror/hall/words ",
+        },
+    )
+
+    assert result["type"] == "create_entry"
+    updated = hass.config_entries.async_get_entry(entry.entry_id)
+    assert updated.options[CONF_STT_MQTT_LIVE_WORDS] is True
+    assert updated.options[CONF_STT_MQTT_TOPIC] == "mirror/hall/words"
+
+
+async def test_options_live_words_empty_topic_means_the_default(
+    hass, aioclient_mock
+):
+    """An emptied topic box saves soniox/live instead of an unusable topic."""
+    _mock_catalog(aioclient_mock)
+    entry = _entry(hass, options={CONF_STT_MQTT_TOPIC: "old/topic"})
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {**_BASE_FORM, CONF_STT_MQTT_LIVE_WORDS: True, CONF_STT_MQTT_TOPIC: "  "},
+    )
+
+    assert result["type"] == "create_entry"
+    updated = hass.config_entries.async_get_entry(entry.entry_id)
+    assert updated.options[CONF_STT_MQTT_TOPIC] == "soniox/live"
+
+
+@pytest.mark.parametrize("topic", ["soniox/#", "soniox/+/live", "$SYS/soniox"])
+async def test_options_live_words_reject_a_topic_mqtt_refuses(
+    hass, aioclient_mock, topic
+):
+    """Wildcards or a broker topic send the form back with the entered values."""
+    _mock_catalog(aioclient_mock)
+    saved = {CONF_STT_MQTT_LIVE_WORDS: False, CONF_STT_MQTT_TOPIC: "soniox/live"}
+    entry = _entry(hass, options=saved)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {**_BASE_FORM, CONF_STT_MQTT_LIVE_WORDS: True, CONF_STT_MQTT_TOPIC: topic},
+    )
+
+    assert result["type"] == "form"
+    assert result["errors"] == {CONF_STT_MQTT_TOPIC: "invalid_topic"}
+    assert _selector(result, CONF_STT_MQTT_TOPIC)[0].default() == topic
+    assert _boolean_selector(result, CONF_STT_MQTT_LIVE_WORDS)[0].default() is True
+    assert dict(hass.config_entries.async_get_entry(entry.entry_id).options) == saved
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            **_BASE_FORM,
+            CONF_STT_MQTT_LIVE_WORDS: True,
+            CONF_STT_MQTT_TOPIC: "soniox/live",
+        },
+    )
+
+    assert result["type"] == "create_entry"
+    updated = hass.config_entries.async_get_entry(entry.entry_id)
+    assert updated.options[CONF_STT_MQTT_LIVE_WORDS] is True
+
+
+async def test_options_missing_live_words_fields_keep_saved_values(
+    hass, aioclient_mock
+):
+    """A form without the two fields leaves the saved switch and topic alone."""
+    _mock_catalog(aioclient_mock)
+    entry = _entry(
+        hass,
+        options={CONF_STT_MQTT_LIVE_WORDS: True, CONF_STT_MQTT_TOPIC: "a/b"},
+    )
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], dict(_BASE_FORM)
+    )
+
+    assert result["type"] == "create_entry"
+    updated = hass.config_entries.async_get_entry(entry.entry_id)
+    assert updated.options[CONF_STT_MQTT_LIVE_WORDS] is True
+    assert updated.options[CONF_STT_MQTT_TOPIC] == "a/b"
+
+
+def test_options_strings_label_live_words_options():
+    """Both string files label and describe the two options and the error."""
+    component = Path(__file__).parent.parent / "custom_components" / "soniox"
+    for name in ("strings.json", "translations/en.json"):
+        strings = json.loads((component / name).read_text(encoding="utf-8"))
+        step = strings["options"]["step"]["init"]
+        for key in (CONF_STT_MQTT_LIVE_WORDS, CONF_STT_MQTT_TOPIC):
+            assert step["data"][key]
+            assert step["data_description"][key]
+        assert strings["options"]["error"]["invalid_topic"]

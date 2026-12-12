@@ -54,6 +54,8 @@ from .const import (
     CONF_STT_LANGUAGE_IDENTIFICATION,
     CONF_STT_MAX_COMMAND_SECONDS,
     CONF_STT_MODEL,
+    CONF_STT_MQTT_LIVE_WORDS,
+    CONF_STT_MQTT_TOPIC,
     CONF_STT_SONIOX_ENDS_TURN,
     CONF_STT_WAKE_WORD_GUARD,
     DEFAULT_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL,
@@ -65,6 +67,8 @@ from .const import (
     DEFAULT_STT_LANGUAGE_IDENTIFICATION,
     DEFAULT_STT_MAX_COMMAND_SECONDS,
     DEFAULT_STT_MODEL,
+    DEFAULT_STT_MQTT_LIVE_WORDS,
+    DEFAULT_STT_MQTT_TOPIC,
     DEFAULT_STT_SONIOX_ENDS_TURN,
     DEFAULT_STT_WAKE_WORD_GUARD,
     DOMAIN,
@@ -72,6 +76,7 @@ from .const import (
     is_async_stt_model,
     tts_unique_id,
 )
+from .live_words import LiveWords, mqtt_is_set_up
 
 if TYPE_CHECKING:
     # Home Assistant 2026.5+; older versions never read audio_processing.
@@ -451,6 +456,10 @@ class SonioxSTTEntity(SpeechToTextEntity):
                 config_msg["context"] = {"terms": terms}
 
         session = async_get_clientsession(self.hass)
+        live = self._start_live_words(metadata)
+        # Why the session ended when it ends before _run_session closes the
+        # live words with its own reason (that first close wins).
+        live_end_reason = "error"
         try:
             async with session.ws_connect(
                 self._entry.runtime_data.endpoints.stt_websocket_url,
@@ -459,32 +468,67 @@ class SonioxSTTEntity(SpeechToTextEntity):
             ) as ws:
                 await ws.send_json(config_msg)
                 text = await self._run_session(
-                    ws, stream, self._turn_limits(metadata)
+                    ws, stream, self._turn_limits(metadata), live
                 )
         except aiohttp.ClientError as err:
+            live_end_reason = "connection failed"
             _LOGGER.error("Soniox STT connection failed: %s", err)
             return SpeechResult(None, SpeechResultState.ERROR)
         except TimeoutError:
+            live_end_reason = "timed out"
             _LOGGER.error("Soniox STT timed out")
             return SpeechResult(None, SpeechResultState.ERROR)
+        except asyncio.CancelledError:
+            live_end_reason = "cancelled"
+            raise
+        finally:
+            if live is not None:
+                live.end(None, live_end_reason)
 
         if not text:
             return SpeechResult("", SpeechResultState.ERROR)
         return SpeechResult(text, SpeechResultState.SUCCESS)
+
+    def _start_live_words(self, metadata: SpeechMetadata) -> LiveWords | None:
+        """Start publishing the session's words, when the user opted in.
+
+        Skipped silently without a set-up MQTT integration; a failure here
+        must never fail the voice turn.
+        """
+        options = self._entry.options
+        if not options.get(CONF_STT_MQTT_LIVE_WORDS, DEFAULT_STT_MQTT_LIVE_WORDS):
+            return None
+        if not mqtt_is_set_up(self.hass):
+            return None
+        try:
+            return LiveWords(
+                self.hass,
+                self._entry,
+                options.get(CONF_STT_MQTT_TOPIC) or DEFAULT_STT_MQTT_TOPIC,
+                self.entity_id,
+                metadata.language,
+            )
+        except Exception as err:  # noqa: BLE001 — the words must never break STT
+            _LOGGER.debug("Soniox live words could not be started: %s", err)
+            return None
 
     async def _run_session(
         self,
         ws: aiohttp.ClientWebSocketResponse,
         stream: AsyncIterable[bytes],
         limits: _TurnLimits | None = None,
+        live: LiveWords | None = None,
     ) -> str | None:
         """Pump audio in and collect final tokens out, concurrently.
 
         With `limits`, Home Assistant runs no VAD for this turn, so the session
         ends the audio itself at the maximum command length and, when the guard
         is on, keeps listening past an endpoint after a wake-word leftover.
+        With `live`, the text heard so far is published after each response.
         """
         final_tokens: list[str] = []
+        # The language of the newest token that named one (live words only).
+        live_lang = ""
         send_error: BaseException | None = None
         session_started_at = time.monotonic()
         last_audio_at = session_started_at
@@ -545,7 +589,7 @@ class SonioxSTTEntity(SpeechToTextEntity):
 
         async def receive() -> bool:
             """Collect final tokens; return False when Soniox reports an error."""
-            nonlocal ended_on_endpoint, speech_end_ms, hold_until_ms
+            nonlocal ended_on_endpoint, speech_end_ms, hold_until_ms, live_lang
             async for msg in ws:
                 if msg.type == aiohttp.WSMsgType.TEXT:
                     payload = json.loads(msg.data)
@@ -558,6 +602,8 @@ class SonioxSTTEntity(SpeechToTextEntity):
                         return False
                     endpoint_reached = False
                     heard_speech = False
+                    # Each response repeats all current non-final tokens.
+                    partial_tokens: list[str] = []
                     for token in payload.get("tokens", []):
                         text = token.get("text")
                         if not text:
@@ -568,12 +614,19 @@ class SonioxSTTEntity(SpeechToTextEntity):
                                 endpoint_reached = True
                             continue
                         heard_speech = heard_speech or bool(marker)
+                        if isinstance(lang := token.get("language"), str) and lang:
+                            live_lang = lang
                         if not token.get("is_final"):
+                            partial_tokens.append(text)
                             continue
                         final_tokens.append(text)
                         end_ms = token.get("end_ms")
                         if isinstance(end_ms, (int, float)):
                             speech_end_ms = max(speech_end_ms or 0.0, end_ms)
+                    if live is not None:
+                        live.update(
+                            "".join(final_tokens), "".join(partial_tokens), live_lang
+                        )
                     if (
                         guard_grace_ms is not None
                         and hold_until_ms is not None
@@ -650,6 +703,8 @@ class SonioxSTTEntity(SpeechToTextEntity):
         )
         if error is None and text is None:
             reason = "empty transcript"
+        if live is not None:
+            live.end(text, reason)
         _LOGGER.debug(
             "Soniox STT transcript %d ms after the end of speech (%s)",
             _transcript_latency_ms(

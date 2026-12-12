@@ -31,6 +31,14 @@ DEFAULT_STT_MAX_COMMAND_SECONDS: Final = 15
 # Ignore an endpoint right after a leftover of the wake word ("Ja.").
 CONF_STT_WAKE_WORD_GUARD: Final = "stt_wake_word_guard"
 DEFAULT_STT_WAKE_WORD_GUARD: Final = True
+# Publish what the realtime session hears so far over Home Assistant's MQTT
+# integration, so a display can show the words while the user speaks without
+# a Soniox session of its own. Off by default: it sends speech text to the
+# broker, where every client allowed to subscribe can read it.
+CONF_STT_MQTT_LIVE_WORDS: Final = "stt_mqtt_live_words"
+DEFAULT_STT_MQTT_LIVE_WORDS: Final = False
+CONF_STT_MQTT_TOPIC: Final = "stt_mqtt_topic"
+DEFAULT_STT_MQTT_TOPIC: Final = "soniox/live"
 CONF_TTS_MODEL: Final = "tts_model"
 CONF_TTS_VOICE: Final = "tts_voice"
 CONF_TTS_LANGUAGE: Final = "tts_language"
@@ -138,3 +146,23 @@ def tts_unique_id(entry_id: str) -> str:
 def is_async_stt_model(model: str) -> bool:
     """Return True if the model uses the async (file) STT API."""
     return "async" in model
+
+
+def is_valid_publish_topic(topic: str) -> bool:
+    """Return True if an MQTT client may publish to the topic.
+
+    MQTT forbids the wildcards + and # and the NUL character in a published
+    topic, and limits it to 65,535 UTF-8 bytes; a topic starting with $ is
+    reserved for the broker. Leading or trailing blanks are a typo here.
+    """
+    if (
+        not topic
+        or topic != topic.strip()
+        or topic.startswith("$")
+        or any(char in topic for char in "+#\0")
+    ):
+        return False
+    try:
+        return len(topic.encode("utf-8")) <= 65_535
+    except UnicodeEncodeError:
+        return False
