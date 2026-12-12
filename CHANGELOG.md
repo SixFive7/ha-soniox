@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.1-mirror657.1 (2026-12-12)
+
+> Fork release of [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox),
+> branch `mirror657`, on top of TomGrozev/ha-soniox 0.3.1.
+
+### Added
+
+- Soniox alone can now decide when the user has finished speaking. With the
+  new `stt_soniox_ends_turn` option (default on), the realtime Speech-to-Text
+  entity reports `requires_external_vad=False` in its `audio_processing`, so
+  Home Assistant 2026.5 and newer runs no silence detection of its own for it.
+  Before, Home Assistant's VAD kept running beside Soniox's endpoint detection
+  and ended the turn after 0.7 s of silence by default; whichever fired first
+  won, so a pause mid-sentence cut the user off. The async entity, and a
+  realtime entity set to an async model, keep Home Assistant's VAD. Turning
+  the option off restores the 0.3.1 behaviour; older Home Assistant versions
+  ignore the flag.
+- `stt_max_command_seconds` (5–60 s, default 15, the timeout of Home
+  Assistant's own VAD): while Soniox ends the turn, the session ends the audio
+  after this much audio, so a turn that never reaches an endpoint (a TV
+  talking, for example) still ends, with the words Soniox heard. If Soniox
+  then does not finish within 10 s, the turn ends with the words it had
+  already finalized instead of an error.
+- `stt_wake_word_guard` (default on): while Soniox ends the turn, an endpoint
+  whose whole transcript is one word of at most four letters or digits, ending
+  within the first 1.5 s of audio (typically the tail of the wake word, such
+  as "Ja."), does not end the turn; an endpoint before any word does not
+  either. If nothing more is said within the STT endpoint max delay, the turn
+  ends with that word, so a one-word reply still works. The word stays in the
+  transcript. See
+  [kororos/ha-soniox#1](https://github.com/kororos/ha-soniox/issues/1).
+- The end-of-speech debug line names two new reasons,
+  `(max command length reached)` and
+  `(no more speech after a wake-word leftover)`, and an ignored endpoint logs
+  one debug line.
+
 ## 0.3.1 (2026-11-21)
 
 ### Fixed

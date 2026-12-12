@@ -21,7 +21,10 @@ from custom_components.soniox.const import (
     CONF_STT_EXTRA_LANGUAGES,
     CONF_STT_HOME_CONTEXT,
     CONF_STT_LANGUAGE_IDENTIFICATION,
+    CONF_STT_MAX_COMMAND_SECONDS,
     CONF_STT_MODEL,
+    CONF_STT_SONIOX_ENDS_TURN,
+    CONF_STT_WAKE_WORD_GUARD,
     CONF_TTS_AUDIO_FORMAT,
     CONF_TTS_LANGUAGE,
     CONF_TTS_MODEL,
@@ -434,6 +437,71 @@ async def test_options_endpoint_values_persist_as_ints(hass, aioclient_mock):
     assert isinstance(updated.options[CONF_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL], int)
 
 
+async def test_options_turn_end_fields_default_to_soniox_ending_the_turn(
+    hass, aioclient_mock
+):
+    """The turn-end switch and guard default on; the cap is a bounded BOX."""
+    _mock_catalog(aioclient_mock)
+    entry = _entry(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+
+    assert result["type"] == "form"
+    switch_field, switch_selector = _boolean_selector(
+        result, CONF_STT_SONIOX_ENDS_TURN
+    )
+    assert switch_field.default() is True
+    assert switch_selector.selector_type == "boolean"
+
+    cap_field, cap_selector = _number_selector(
+        result, CONF_STT_MAX_COMMAND_SECONDS
+    )
+    assert cap_field.default() == 15
+    assert cap_selector.selector_type == "number"
+    assert cap_selector.config["min"] == 5
+    assert cap_selector.config["max"] == 60
+    assert cap_selector.config["step"] == 1
+    assert cap_selector.config["mode"] == "box"
+
+    guard_field, guard_selector = _boolean_selector(
+        result, CONF_STT_WAKE_WORD_GUARD
+    )
+    assert guard_field.default() is True
+    assert guard_selector.selector_type == "boolean"
+
+
+async def test_options_turn_end_values_persist(hass, aioclient_mock):
+    """Saving the turn-end options stores two booleans and an int cap."""
+    _mock_catalog(aioclient_mock)
+    entry = _entry(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] == "form"
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            CONF_STT_MODEL: "stt-rt-v6",
+            CONF_STT_ASYNC_MODEL: "stt-async-v6",
+            CONF_STT_SONIOX_ENDS_TURN: False,
+            CONF_STT_MAX_COMMAND_SECONDS: "20",
+            CONF_STT_WAKE_WORD_GUARD: False,
+            CONF_TTS_MODEL: "tts-rt-v2",
+            CONF_TTS_VOICE: "Maya",
+            CONF_TTS_LANGUAGE: "en",
+            CONF_TTS_AUDIO_FORMAT: "mp3",
+            CONF_TTS_SAMPLE_RATE: "24000",
+        },
+    )
+
+    assert result["type"] == "create_entry"
+    updated = hass.config_entries.async_get_entry(entry.entry_id)
+    assert updated.options[CONF_STT_SONIOX_ENDS_TURN] is False
+    assert updated.options[CONF_STT_MAX_COMMAND_SECONDS] == 20
+    assert isinstance(updated.options[CONF_STT_MAX_COMMAND_SECONDS], int)
+    assert updated.options[CONF_STT_WAKE_WORD_GUARD] is False
+
+
 async def test_options_home_context_boolean_default_off(hass, aioclient_mock):
     """The home-context opt-in renders as a boolean that defaults to off."""
     _mock_catalog(aioclient_mock)
@@ -731,16 +799,19 @@ async def test_options_stt_fields_group_in_order(hass, aioclient_mock):
     result = await hass.config_entries.options.async_init(entry.entry_id)
 
     keys = [marker.schema for marker in result["data_schema"].schema]
-    assert keys[:7] == [
+    assert keys[:10] == [
         CONF_STT_MODEL,
         CONF_STT_ASYNC_MODEL,
         CONF_STT_EXTRA_LANGUAGES,
         CONF_STT_LANGUAGE_IDENTIFICATION,
         CONF_MAX_ENDPOINT_DELAY_MS,
         CONF_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL,
+        CONF_STT_SONIOX_ENDS_TURN,
+        CONF_STT_MAX_COMMAND_SECONDS,
+        CONF_STT_WAKE_WORD_GUARD,
         CONF_STT_HOME_CONTEXT,
     ]
-    assert keys[7] == CONF_TTS_MODEL
+    assert keys[10] == CONF_TTS_MODEL
 
 
 def test_options_strings_have_stt_language_labels():
@@ -753,4 +824,19 @@ def test_options_strings_have_stt_language_labels():
         assert step["data"][CONF_STT_LANGUAGE_IDENTIFICATION]
         assert step["data_description"][CONF_STT_EXTRA_LANGUAGES]
         assert step["data_description"][CONF_STT_LANGUAGE_IDENTIFICATION]
+
+
+def test_options_strings_label_turn_end_options():
+    """Both string files label and describe the three turn-end options."""
+    component = Path(__file__).parent.parent / "custom_components" / "soniox"
+    for name in ("strings.json", "translations/en.json"):
+        strings = json.loads((component / name).read_text(encoding="utf-8"))
+        step = strings["options"]["step"]["init"]
+        for key in (
+            CONF_STT_SONIOX_ENDS_TURN,
+            CONF_STT_MAX_COMMAND_SECONDS,
+            CONF_STT_WAKE_WORD_GUARD,
+        ):
+            assert step["data"][key]
+            assert step["data_description"][key]
 

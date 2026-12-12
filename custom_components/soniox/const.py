@@ -20,6 +20,17 @@ CONF_STT_LANGUAGE_IDENTIFICATION: Final = "stt_language_identification"
 DEFAULT_STT_LANGUAGE_IDENTIFICATION: Final = False
 CONF_MAX_ENDPOINT_DELAY_MS: Final = "max_endpoint_delay_ms"
 CONF_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL: Final = "endpoint_latency_adjustment_level"
+# Soniox endpoint detection alone ends the turn: Home Assistant 2026.5+ then
+# runs no silence detection of its own for the realtime STT entity.
+CONF_STT_SONIOX_ENDS_TURN: Final = "stt_soniox_ends_turn"
+DEFAULT_STT_SONIOX_ENDS_TURN: Final = True
+# Without Home Assistant's VAD nothing else stops a turn that never reaches an
+# endpoint. 15 s matches the timeout of Home Assistant's own VAD.
+CONF_STT_MAX_COMMAND_SECONDS: Final = "stt_max_command_seconds"
+DEFAULT_STT_MAX_COMMAND_SECONDS: Final = 15
+# Ignore an endpoint right after a leftover of the wake word ("Ja.").
+CONF_STT_WAKE_WORD_GUARD: Final = "stt_wake_word_guard"
+DEFAULT_STT_WAKE_WORD_GUARD: Final = True
 CONF_TTS_MODEL: Final = "tts_model"
 CONF_TTS_VOICE: Final = "tts_voice"
 CONF_TTS_LANGUAGE: Final = "tts_language"

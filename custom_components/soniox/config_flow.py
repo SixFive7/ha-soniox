@@ -43,7 +43,10 @@ from .const import (
     CONF_STT_EXTRA_LANGUAGES,
     CONF_STT_HOME_CONTEXT,
     CONF_STT_LANGUAGE_IDENTIFICATION,
+    CONF_STT_MAX_COMMAND_SECONDS,
     CONF_STT_MODEL,
+    CONF_STT_SONIOX_ENDS_TURN,
+    CONF_STT_WAKE_WORD_GUARD,
     CONF_TTS_AUDIO_FORMAT,
     CONF_TTS_LANGUAGE,
     CONF_TTS_MODEL,
@@ -57,7 +60,10 @@ from .const import (
     DEFAULT_STT_EXTRA_LANGUAGES,
     DEFAULT_STT_HOME_CONTEXT,
     DEFAULT_STT_LANGUAGE_IDENTIFICATION,
+    DEFAULT_STT_MAX_COMMAND_SECONDS,
     DEFAULT_STT_MODEL,
+    DEFAULT_STT_SONIOX_ENDS_TURN,
+    DEFAULT_STT_WAKE_WORD_GUARD,
     DEFAULT_TTS_AUDIO_FORMAT,
     DEFAULT_TTS_LANGUAGE,
     DEFAULT_TTS_MODEL,
@@ -315,6 +321,7 @@ class SonioxOptionsFlow(OptionsFlow):
                     CONF_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL,
                     DEFAULT_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL,
                 ),
+                (CONF_STT_MAX_COMMAND_SECONDS, DEFAULT_STT_MAX_COMMAND_SECONDS),
             ):
                 try:
                     user_input[key] = int(user_input[key])
@@ -492,6 +499,31 @@ class SonioxOptionsFlow(OptionsFlow):
                     mode=NumberSelectorMode.BOX,
                 )
             ),
+            vol.Optional(
+                CONF_STT_SONIOX_ENDS_TURN,
+                default=opts.get(
+                    CONF_STT_SONIOX_ENDS_TURN, DEFAULT_STT_SONIOX_ENDS_TURN
+                ),
+            ): BooleanSelector(),
+            vol.Optional(
+                CONF_STT_MAX_COMMAND_SECONDS,
+                default=opts.get(
+                    CONF_STT_MAX_COMMAND_SECONDS, DEFAULT_STT_MAX_COMMAND_SECONDS
+                ),
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=5,
+                    max=60,
+                    step=1,
+                    mode=NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Optional(
+                CONF_STT_WAKE_WORD_GUARD,
+                default=opts.get(
+                    CONF_STT_WAKE_WORD_GUARD, DEFAULT_STT_WAKE_WORD_GUARD
+                ),
+            ): BooleanSelector(),
             vol.Optional(
                 CONF_STT_HOME_CONTEXT,
                 default=opts.get(

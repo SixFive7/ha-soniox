@@ -46,6 +46,9 @@
           "stt_language_identification": "Identify the spoken language with Soniox",
           "max_endpoint_delay_ms": "STT endpoint max delay (ms)",
           "endpoint_latency_adjustment_level": "STT endpoint latency adjustment level (0-3; higher ends the turn sooner)",
+          "stt_soniox_ends_turn": "Let Soniox end the turn",
+          "stt_max_command_seconds": "Maximum command length (s)",
+          "stt_wake_word_guard": "Keep listening after a wake-word leftover",
           "stt_home_context": "Send home names to Soniox (exposed entities, aliases, areas and floors)",
           "tts_model": "TTS model",
           "tts_voice": "Default TTS voice",
@@ -56,7 +59,10 @@
         },
         "data_description": {
           "stt_extra_languages": "Languages Soniox should also expect. They are added after your assist pipeline's language, so the pipeline language keeps priority.",
-          "stt_language_identification": "Let Soniox detect the spoken language. Extra language hints still apply as a prior when this is on."
+          "stt_language_identification": "Let Soniox detect the spoken language. Extra language hints still apply as a prior when this is on.",
+          "stt_soniox_ends_turn": "Soniox endpoint detection alone decides when you have finished speaking, so a pause mid-sentence no longer cuts you off. Needs Home Assistant 2026.5 or newer and applies to the realtime Speech-to-Text entity. Turn off to let Home Assistant's silence detection end the turn as well, as before.",
+          "stt_max_command_seconds": "While Soniox ends the turn, the turn ends with what was heard after this much audio, even when Soniox has not detected the end of speech.",
+          "stt_wake_word_guard": "While Soniox ends the turn: when the first thing Soniox hears is one short word that ends within 1.5 seconds, often the tail of the wake word, a pause after it does not end the turn. If nothing more is said within the STT endpoint max delay, the turn ends with that word."
         }
       }
     },

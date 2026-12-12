@@ -9,7 +9,8 @@ import logging
 import time
 import wave
 from collections.abc import AsyncIterable
-from typing import Literal
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Literal
 
 import aiohttp
 
@@ -51,7 +52,10 @@ from .const import (
     CONF_STT_EXTRA_LANGUAGES,
     CONF_STT_HOME_CONTEXT,
     CONF_STT_LANGUAGE_IDENTIFICATION,
+    CONF_STT_MAX_COMMAND_SECONDS,
     CONF_STT_MODEL,
+    CONF_STT_SONIOX_ENDS_TURN,
+    CONF_STT_WAKE_WORD_GUARD,
     DEFAULT_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL,
     DEFAULT_MAX_ENDPOINT_DELAY_MS,
     DEFAULT_REGION,
@@ -59,12 +63,19 @@ from .const import (
     DEFAULT_STT_EXTRA_LANGUAGES,
     DEFAULT_STT_HOME_CONTEXT,
     DEFAULT_STT_LANGUAGE_IDENTIFICATION,
+    DEFAULT_STT_MAX_COMMAND_SECONDS,
     DEFAULT_STT_MODEL,
+    DEFAULT_STT_SONIOX_ENDS_TURN,
+    DEFAULT_STT_WAKE_WORD_GUARD,
     DOMAIN,
     REGION_LABELS,
     is_async_stt_model,
     tts_unique_id,
 )
+
+if TYPE_CHECKING:
+    # Home Assistant 2026.5+; older versions never read audio_processing.
+    from homeassistant.components.stt import SpeechAudioProcessing
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,6 +96,48 @@ _CONTROL_TOKENS = frozenset({"<end>", "<fin>"})
 # ends the realtime session; <fin> acknowledges a manual finalize and is
 # only filtered. Both arrive as ordinary final tokens, so transcript
 # assembly must skip them or they end up glued onto the text.
+
+# Wake-word guard (kororos/ha-soniox issue #1): a satellite can leave the tail
+# of the wake word at the start of the audio, so Soniox hears one short word
+# ("Ja.") and, when the user pauses, sends an endpoint. An endpoint whose whole
+# transcript is one word of at most _GUARD_MAX_WORD_CHARS letters or digits,
+# ending within the first _GUARD_WINDOW_MS of audio, does not end the turn.
+# Both limits are estimates, to be tuned against real satellites.
+_GUARD_WINDOW_MS = 1500
+_GUARD_MAX_WORD_CHARS = 4
+
+
+@dataclass(frozen=True)
+class _TurnLimits:
+    """Limits for a turn that Soniox ends instead of Home Assistant's VAD.
+
+    Both count audio time, as the timeout of Home Assistant's own VAD does.
+    """
+
+    bytes_per_second: int
+    max_command_ms: float
+    # How long to wait for more speech after an ignored endpoint before the
+    # turn ends with the one word heard; None when the guard is off.
+    guard_grace_ms: float | None
+
+
+def _spoken_words(text: str) -> list[str]:
+    """Return the words of a transcript, dropping punctuation-only pieces."""
+    return [word for word in text.split() if any(char.isalnum() for char in word)]
+
+
+def _is_wake_word_leftover(text: str, speech_end_ms: float | None) -> bool:
+    """Return True when the transcript is one short word near the audio start.
+
+    A word without a timestamp cannot be placed, so it ends the turn as before.
+    """
+    words = _spoken_words(text)
+    return (
+        len(words) == 1
+        and sum(char.isalnum() for char in words[0]) <= _GUARD_MAX_WORD_CHARS
+        and speech_end_ms is not None
+        and speech_end_ms <= _GUARD_WINDOW_MS
+    )
 
 
 def _transcript_latency_ms(
@@ -278,6 +331,61 @@ class SonioxSTTEntity(SpeechToTextEntity):
     def supported_channels(self) -> list[AudioChannels]:
         return [AudioChannels.CHANNEL_MONO]
 
+    @property
+    def audio_processing(self) -> SpeechAudioProcessing:
+        """Tell Home Assistant whether Soniox finds the end of speech itself.
+
+        For an engine that does (`requires_external_vad=False`), Home Assistant
+        2026.5+ runs no voice activity detection, so Soniox endpoint detection
+        alone ends the turn instead of racing Home Assistant's silence timer.
+        Older versions never read this property and keep their VAD.
+        """
+        processing = super().audio_processing
+        if self._soniox_ends_turn():
+            return replace(processing, requires_external_vad=False)
+        return processing
+
+    def _soniox_ends_turn(self) -> bool:
+        """Return True when Soniox endpoint detection alone ends the turn.
+
+        Only a realtime session detects endpoints. The async API reads the
+        stream until Home Assistant closes it, so it keeps Home Assistant's VAD.
+        """
+        return (
+            self._mode == "realtime"
+            and not is_async_stt_model(self._selected_model())
+            and bool(
+                self._entry.options.get(
+                    CONF_STT_SONIOX_ENDS_TURN, DEFAULT_STT_SONIOX_ENDS_TURN
+                )
+            )
+        )
+
+    def _turn_limits(self, metadata: SpeechMetadata) -> _TurnLimits | None:
+        """Return the cap and guard for a turn Soniox ends, else None."""
+        if not self._soniox_ends_turn():
+            return None
+        options = self._entry.options
+        guard_grace_ms: float | None = None
+        if options.get(CONF_STT_WAKE_WORD_GUARD, DEFAULT_STT_WAKE_WORD_GUARD):
+            # After an ignored endpoint, wait as long for more speech as the
+            # user lets Soniox wait before it declares an endpoint.
+            guard_grace_ms = float(
+                options.get(CONF_MAX_ENDPOINT_DELAY_MS, DEFAULT_MAX_ENDPOINT_DELAY_MS)
+            )
+        return _TurnLimits(
+            bytes_per_second=int(metadata.sample_rate)
+            * int(metadata.channel)
+            * max(int(metadata.bit_rate) // 8, 1),
+            max_command_ms=1000
+            * float(
+                options.get(
+                    CONF_STT_MAX_COMMAND_SECONDS, DEFAULT_STT_MAX_COMMAND_SECONDS
+                )
+            ),
+            guard_grace_ms=guard_grace_ms,
+        )
+
     async def async_process_audio_stream(
         self, metadata: SpeechMetadata, stream: AsyncIterable[bytes]
     ) -> SpeechResult:
@@ -350,7 +458,9 @@ class SonioxSTTEntity(SpeechToTextEntity):
                 max_msg_size=0,
             ) as ws:
                 await ws.send_json(config_msg)
-                text = await self._run_session(ws, stream)
+                text = await self._run_session(
+                    ws, stream, self._turn_limits(metadata)
+                )
         except aiohttp.ClientError as err:
             _LOGGER.error("Soniox STT connection failed: %s", err)
             return SpeechResult(None, SpeechResultState.ERROR)
@@ -366,31 +476,76 @@ class SonioxSTTEntity(SpeechToTextEntity):
         self,
         ws: aiohttp.ClientWebSocketResponse,
         stream: AsyncIterable[bytes],
+        limits: _TurnLimits | None = None,
     ) -> str | None:
-        """Pump audio in and collect final tokens out, concurrently."""
+        """Pump audio in and collect final tokens out, concurrently.
+
+        With `limits`, Home Assistant runs no VAD for this turn, so the session
+        ends the audio itself at the maximum command length and, when the guard
+        is on, keeps listening past an endpoint after a wake-word leftover.
+        """
         final_tokens: list[str] = []
         send_error: BaseException | None = None
         session_started_at = time.monotonic()
         last_audio_at = session_started_at
         speech_end_ms: float | None = None
         ended_on_endpoint = False
+        guard_grace_ms = limits.guard_grace_ms if limits is not None else None
+        audio_ms = 0.0
+        # Set while one word heard before an ignored endpoint waits for more.
+        hold_until_ms: float | None = None
+        # Why the session ended the audio itself, if it did.
+        audio_cut: str | None = None
 
         async def send_audio() -> None:
-            nonlocal send_error, last_audio_at
+            nonlocal send_error, last_audio_at, audio_ms, audio_cut
             try:
                 async for chunk in stream:
                     if not chunk:
                         continue
                     await ws.send_bytes(chunk)
                     last_audio_at = time.monotonic()
+                    if limits is None:
+                        continue
+                    audio_ms += 1000 * len(chunk) / limits.bytes_per_second
+                    if audio_ms >= limits.max_command_ms:
+                        audio_cut = "max command length reached"
+                        break
+                    if hold_until_ms is not None and audio_ms >= hold_until_ms:
+                        audio_cut = "no more speech after a wake-word leftover"
+                        break
                 # Empty string signals end-of-audio to Soniox.
                 await ws.send_str("")
             except Exception as err:  # noqa: BLE001 (surface after receive)
                 send_error = err
 
+        def keep_listening() -> bool:
+            """Return True when the wake-word guard ignores this endpoint."""
+            nonlocal hold_until_ms
+            if guard_grace_ms is None:
+                return False
+            text = "".join(final_tokens).strip()
+            if not _spoken_words(text):
+                # Nothing to return yet: wait for speech or the cap.
+                _LOGGER.debug("Soniox STT endpoint before any word ignored")
+                return True
+            if not _is_wake_word_leftover(text, speech_end_ms):
+                return False
+            if hold_until_ms is None:
+                # The word may be the whole reply ("Ja"), so it ends the turn
+                # unless more speech follows within the grace period. Only
+                # new speech moves the grace on, not a repeated endpoint.
+                _LOGGER.debug(
+                    "Soniox STT endpoint after %r ignored as a possible "
+                    "wake-word leftover",
+                    text,
+                )
+                hold_until_ms = audio_ms + guard_grace_ms
+            return True
+
         async def receive() -> bool:
             """Collect final tokens; return False when Soniox reports an error."""
-            nonlocal ended_on_endpoint, speech_end_ms
+            nonlocal ended_on_endpoint, speech_end_ms, hold_until_ms
             async for msg in ws:
                 if msg.type == aiohttp.WSMsgType.TEXT:
                     payload = json.loads(msg.data)
@@ -402,22 +557,33 @@ class SonioxSTTEntity(SpeechToTextEntity):
                         )
                         return False
                     endpoint_reached = False
+                    heard_speech = False
                     for token in payload.get("tokens", []):
                         text = token.get("text")
-                        if not (token.get("is_final") and text):
+                        if not text:
                             continue
                         marker = text.strip()
                         if marker in _CONTROL_TOKENS:
-                            if marker == "<end>":
+                            if marker == "<end>" and token.get("is_final"):
                                 endpoint_reached = True
+                            continue
+                        heard_speech = heard_speech or bool(marker)
+                        if not token.get("is_final"):
                             continue
                         final_tokens.append(text)
                         end_ms = token.get("end_ms")
                         if isinstance(end_ms, (int, float)):
                             speech_end_ms = max(speech_end_ms or 0.0, end_ms)
+                    if (
+                        guard_grace_ms is not None
+                        and hold_until_ms is not None
+                        and heard_speech
+                    ):
+                        # Speech after an ignored endpoint: wait for its end.
+                        hold_until_ms = audio_ms + guard_grace_ms
                     # Append the tokens of this frame first: final speech and
                     # <end> can arrive in the same message.
-                    if endpoint_reached:
+                    if endpoint_reached and not keep_listening():
                         ended_on_endpoint = True
                         return True
                     if payload.get("finished"):
@@ -449,12 +615,22 @@ class SonioxSTTEntity(SpeechToTextEntity):
                     ):
                         error = "Soniox error"
                 except TimeoutError:
-                    _LOGGER.error(
-                        "Soniox STT session did not finish within %ss of the "
-                        "audio ending; ending the voice turn",
-                        _REALTIME_FINALIZE_TIMEOUT,
-                    )
-                    error = "no final reply"
+                    if audio_cut is not None and final_tokens:
+                        # The session ended the audio itself, so the turn
+                        # ends with the words Soniox has already finalized.
+                        _LOGGER.warning(
+                            "Soniox STT session did not finish within %ss of "
+                            "the audio ending (%s); using the words received",
+                            _REALTIME_FINALIZE_TIMEOUT,
+                            audio_cut,
+                        )
+                    else:
+                        _LOGGER.error(
+                            "Soniox STT session did not finish within %ss of "
+                            "the audio ending; ending the voice turn",
+                            _REALTIME_FINALIZE_TIMEOUT,
+                        )
+                        error = "no final reply"
         finally:
             send_task.cancel()
             receive_task.cancel()
@@ -467,8 +643,10 @@ class SonioxSTTEntity(SpeechToTextEntity):
             error = "upload failed"
 
         text = None if error else ("".join(final_tokens).strip() or None)
-        reason = error or (
-            "endpoint detected" if ended_on_endpoint else "audio stream ended"
+        reason = (
+            error
+            or audio_cut
+            or ("endpoint detected" if ended_on_endpoint else "audio stream ended")
         )
         if error is None and text is None:
             reason = "empty transcript"

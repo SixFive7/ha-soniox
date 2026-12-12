@@ -12,6 +12,34 @@
 [![GitHub release (latest by date)](https://img.shields.io/github/v/release/TomGrozev/ha-soniox)](https://github.com/TomGrozev/ha-soniox/releases)
 [![License: MIT](https://img.shields.io/github/license/TomGrozev/ha-soniox)](https://github.com/TomGrozev/ha-soniox/blob/main/LICENSE)
 
+## About this fork (SixFive7/mirror657)
+
+[SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox) is a fork of
+[TomGrozev/ha-soniox](https://github.com/TomGrozev/ha-soniox) 0.3.1, the
+upstream that the rest of this README describes. Its `mirror657` branch
+changes one thing: **Soniox alone decides when you have finished speaking.**
+
+- **Why:** upstream ends the turn when Soniox's endpoint detection fires, but
+  Home Assistant's own silence detection keeps running beside it and ends the
+  turn after 0.7 s of silence by default. Whichever fires first wins, so a
+  pause mid-sentence cuts you off.
+- **What:** the realtime Speech-to-Text entity tells Home Assistant 2026.5 and
+  newer that it detects the end of speech itself
+  (`requires_external_vad=False`), so Home Assistant runs no silence detection
+  for it. Three options on the **Configure** screen go with it: *Let Soniox
+  end the turn* (on; off restores upstream's behaviour), *Maximum command
+  length* (15 s, after which the turn ends with what was heard) and *Keep
+  listening after a wake-word leftover* (on; a pause after a lone short first
+  word such as "Ja." does not end the turn, see
+  [kororos/ha-soniox#1](https://github.com/kororos/ha-soniox/issues/1)).
+- **Install:** in HACS, add `https://github.com/SixFive7/ha-soniox` as the
+  custom repository instead of the upstream URL. HACS installs a release or the
+  default branch.
+
+See [CHANGELOG.md](CHANGELOG.md) (`0.3.1-mirror657.1`) for the details.
+
+---
+
 A custom Home Assistant integration maintained by **Tom Grozev** that exposes
 [Soniox](https://soniox.com) as both a **speech-to-text** and a
 **text-to-speech** provider for the Assist voice pipeline.
@@ -113,6 +141,9 @@ defaults:
 | Identify the spoken language | off | Lets Soniox detect the spoken language. |
 | STT endpoint max delay (ms) | `2000` | 500–3000 ms. How long endpoint detection waits after the last audio chunk before it ends the turn. |
 | STT endpoint latency adjustment level | `0` | 0–3. A higher level ends the turn sooner. |
+| Let Soniox end the turn | on | Realtime STT. Home Assistant 2026.5 and newer then runs no silence detection of its own, so Soniox endpoint detection alone ends the turn. Off: Home Assistant's silence detection ends the turn as well, whichever comes first. |
+| Maximum command length (s) | `15` | 5–60 s. While Soniox ends the turn, the turn ends with what was heard after this much audio. |
+| Keep listening after a wake-word leftover | on | While Soniox ends the turn, an endpoint after one short word that ends within the first 1.5 s (often the tail of the wake word) does not end the turn. If nothing more is said within the endpoint max delay, the turn ends with that word. |
 | Send home names to Soniox | off | Sends exposed entity names, aliases, area and floor names as context terms. Because it sends home data to Soniox, it stays off until you enable it. |
 | TTS model | `tts-rt-v2` | Soniox real-time TTS model. |
 | Default TTS voice | `Maya` | Any voice from the Soniox catalog (see below). |
@@ -166,7 +197,11 @@ With debug logging on, a realtime STT session logs the time from the last
 audio chunk to the transcript as
 `Soniox STT transcript … ms after the last audio chunk (endpoint detected)`
 when Soniox's endpoint detection ended the turn, or
-`(audio stream ended)` when Home Assistant closed the stream first. A
+`(audio stream ended)` when Home Assistant closed the stream first. While
+Soniox ends the turn, `(max command length reached)` and
+`(no more speech after a wake-word leftover)` mean the session ended the audio
+itself, and `Soniox STT endpoint after '…' ignored as a possible wake-word
+leftover` shows where the guard kept listening. A
 streaming TTS reply that ends early at a sentence boundary logs
 `text paused at a sentence end; text_end on stream …`, and the
 `first audio frame … after first text` line shows how long the first audio
