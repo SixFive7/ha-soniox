@@ -543,3 +543,64 @@ async def test_catalog_payloads_are_fetched_concurrently():
         endpoints.voices_url,
     }
     assert "tts-rt-v2" in catalog.models
+
+
+# -- silence reduction and the traits of a voice (0.3.1-mirror657.3) -----------
+
+
+@pytest.mark.parametrize(
+    ("entry", "supported"),
+    [
+        ({"supports_silence_reduction": True}, True),
+        ({"supports_silence_reduction": False}, False),
+        ({}, False),
+        ({"supports_silence_reduction": None}, False),
+        ({"supports_silence_reduction": "true"}, False),
+        ({"supports_silence_reduction": 1}, False),
+    ],
+)
+def test_silence_reduction_takes_a_clear_yes(entry, supported):
+    """Soniox refuses the request for a model that does not support it."""
+    catalog = parse_catalog({"models": [{"id": "model", **entry}]}, {})
+
+    assert catalog.models["model"].supports_silence_reduction is supported
+
+
+@pytest.mark.parametrize(
+    ("description", "accent", "character"),
+    [
+        (
+            (
+                "A deep, mature male voice with a rich British accent, measured "
+                "pacing, and a textured tone that feels composed."
+            ),
+            "British",
+            "deep, mature",
+        ),
+        ("A bright female voice with a warm tone.", "", "bright"),
+        ("An even-toned neutral voice.", "", "even-toned"),
+        ("Calm voice with a New Zealand accent", "New Zealand", "Calm"),
+        # A pattern that Soniox does not use today: nothing is made up.
+        ("British, warm", "", ""),
+        ("A voice", "", ""),
+        ("A male voice", "", ""),
+        ("One of those voices that fill a room with every single word", "", ""),
+        ("", "", ""),
+    ],
+)
+def test_traits_are_the_accent_and_character_in_a_few_words(
+    description, accent, character
+):
+    """Read from Soniox's one description of a voice."""
+    voice = CatalogVoice("Arthur", "Arthur", accent=description)
+
+    assert voice.traits == (accent, character)
+
+
+def test_voices_have_a_plain_name():
+    """A custom voice has an id that says nothing; its name is the person's own."""
+    catalog = parse_catalog(_load("models_payload.json"), _load("voices_payload.json"))
+    model = catalog.models["tts-rt-v2"]
+
+    assert [voice.name for voice in model.voices] == ["Maya", "Daniel", "Nina", "Owen"]
+    assert [voice.name for voice in model.custom_voices] == ["My Cloned Voice"]

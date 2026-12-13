@@ -177,14 +177,14 @@ async def _request_on_warm_conn(ws, entity, *, gate, want_configs, options=None)
     """Run a request that reuses the (gated) warm conn, then release its frames.
 
     The recv loop is held on ``gate``; we wait until the request's config
-    (an ``api_key``-bearing frame) has landed on ``ws`` — proving the stream
+    (a frame that names the ``model``) has landed on ``ws`` — proving the stream
     registered and no second connection was dialed — then set the gate so the
     scripted audio/terminated frames are demuxed to that stream.
     """
     task = asyncio.create_task(_run_request(entity, options=options))
 
     def _configs() -> int:
-        return sum(1 for s in ws.sent if isinstance(s, dict) and "api_key" in s)
+        return sum(1 for s in ws.sent if isinstance(s, dict) and "model" in s)
 
     for _ in range(500):
         if _configs() >= want_configs:
@@ -241,7 +241,7 @@ async def test_stt_start_warms_tts_conn_realtime(hass, aioclient_mock, mock_soni
     conns = _tts_conns(mock_soniox_ws)
     assert len(conns) == 1
     warm_config = conns[0].sent[0]
-    assert warm_config["api_key"] == "test-api-key"
+    assert warm_config["model"] == "tts-rt-v2"
     assert warm_config["stream_id"]
     await _unload(hass, entry)
 
@@ -273,7 +273,7 @@ async def test_stt_start_warms_tts_conn_async_mode(
     conns = _tts_conns(mock_soniox_ws)
     assert len(conns) == 1
     warm_config = conns[0].sent[0]
-    assert warm_config["api_key"] == "test-api-key"
+    assert warm_config["model"] == "tts-rt-v2"
     assert warm_config["stream_id"]
     await _unload(hass, entry)
 
@@ -399,7 +399,7 @@ async def test_warm_conn_reused_across_consecutive_requests(
     assert len(_tts_conns(mock_soniox_ws)) == 1
     # Three per-stream configs on the one connection: warm-up + 2 requests.
     assert (
-        sum(1 for s in warm_ws.sent if isinstance(s, dict) and "api_key" in s) == 3
+        sum(1 for s in warm_ws.sent if isinstance(s, dict) and "model" in s) == 3
     )
     await _unload(hass, entry)
 
@@ -521,11 +521,11 @@ async def test_keepalives_start_after_warm_up_and_close_has_no_storm(
         await asyncio.sleep(0.02)
     assert _keepalives(), warm_ws.sent
 
-    warm_up_index = min(i for i, s in enumerate(warm_ws.sent) if "api_key" in s)
+    warm_up_index = min(i for i, s in enumerate(warm_ws.sent) if "model" in s)
     first_keep_index = min(
         i for i, s in enumerate(warm_ws.sent) if s.get("keep_alive") is True
     )
-    # Keepalives only count after the first stream (issue #8 AC3).
+    # The anchor stream goes first (issue #8 AC3).
     assert warm_up_index == 0
     assert first_keep_index > warm_up_index
 
@@ -580,7 +580,7 @@ async def test_unload_shuts_pool_down_and_next_request_cold_dials(
 
     ws.send_json = _send_json
     response = pool.stream(
-        options={"api_key": "test-api-key", "audio_format": "flac"},
+        options={"model": "tts-rt-v2", "audio_format": "flac"},
         message_gen=_stream_chunks("hello"),
     )
     chunks = [chunk async for chunk in response]

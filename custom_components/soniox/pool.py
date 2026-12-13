@@ -63,7 +63,9 @@ _LOGGER = logging.getLogger(__name__)
 # https://soniox.com/pricing). Keepalives reset Soniox's idle-connection timer
 # but NOT the separate ~3-minute no-audio timer, so an idle conn still closes
 # naturally once the conversation goes quiet and is re-warmed at the next STT
-# start — the client never holds it open with its own timers.
+# start — the client never holds it open with its own timers. (Soniox's
+# keepalive page of December 2026 does not name that second timer. Without it
+# the one warm conn stays open, which costs one connection of the limit.)
 KEEPALIVE_INTERVAL = 25
 
 # Soniox accepts up to 5 concurrent streams per connection; past that an
@@ -202,9 +204,10 @@ class _TTSConnection:
 
         The warm-up stream carries a full valid per-stream config with NO text;
         Soniox retires it on its own request timeout — treated as benign, the
-        conn stays warm. Keepalives only count after the first stream, so the
-        anchor must exist before the keepalive loop starts
-        (https://soniox.com/docs/tts/rt/connection-keepalive).
+        conn stays warm. The key goes with the connection, so keepalives would
+        count without it too; with it, Soniox checks the key and the connection
+        limit at once instead of about a second after the connection opened
+        (https://docs.soniox.com/authentication/websocket-authentication).
         """
         stream_id = uuid.uuid4().hex
         self._streams[stream_id] = _Stream(stream_id, warm_up=True)
@@ -233,7 +236,9 @@ class _TTSConnection:
         stream_id = payload.get("stream_id")
         if err_code := payload.get("error_code"):
             self._on_error_frame(
-                stream_id,
+                # An error of the connection itself has an empty one
+                # (https://docs.soniox.com/api-reference/errors#tts-websocket-error-frame).
+                stream_id or None,
                 err_code,
                 payload.get("error_message"),
                 payload.get("error_type"),
@@ -302,13 +307,15 @@ class _TTSConnection:
                 "Soniox TTS request stream %s retired (request timeout)", stream_id
             )
             return
-        if stream is not None:
-            # A request-stream protocol error: surface it to that consumer and
-            # drop the conn (defensive — a fresh warm is raised at the next
-            # STT start; issue #8).
-            stream.finish(
-                error=f"Soniox TTS streaming error {err_code}: {err_msg}"
-            )
+        # A request-stream protocol error: surface it to that consumer and drop
+        # the conn (defensive — a fresh warm is raised at the next STT start;
+        # issue #8). An error without a stream is one of the connection itself,
+        # such as a refused key (401) or too many connections (429), and ends
+        # every request on it: each of them reports the reason.
+        if stream_id is None:
+            _LOGGER.debug("Soniox TTS connection error %s: %s", err_code, err_msg)
+        for target in self._targets(stream_id):
+            target.finish(error=f"Soniox TTS streaming error {err_code}: {err_msg}")
         self._drop = True
 
     async def _run_keepalive(self) -> None:
@@ -524,6 +531,10 @@ class _RequestSession:
                     self._changed.clear()
                     changed_task = asyncio.create_task(self._changed.wait())
                     await self._on_stream_ended()
+                    if gen_done:
+                        # A stream that a replay just opened was not yet told
+                        # that the text is over.
+                        await self._finalize()
                 if text_task is not None and text_task in done:
                     # Text that lands with the timer counts as arriving first.
                     if idle_task is not None:
@@ -553,6 +564,16 @@ class _RequestSession:
             changed_task.cancel()
 
     def _any_unfinished(self) -> bool:
+        """True while a stream is not finished, or its text may need a replay.
+
+        Soniox can retire a stream in the moment in which the text ends. That
+        stream is finished then, but nobody heard its text: ending the request
+        there would make the reply silent. A retired stream stays the current one
+        until _on_stream_ended has looked at it.
+        """
+        current = self._current
+        if current is not None and current.stream.retired:
+            return True
         return any(not seg.stream.finished for seg in self._segments)
 
     async def _on_stream_ended(self) -> None:
@@ -792,10 +813,16 @@ class SonioxTTSPool:
         return await self._dial(warm=False)
 
     async def _dial(self, *, warm: bool) -> _TTSConnection:
-        """Open a TTS websocket and register it under this pool."""
+        """Open a TTS websocket and register it under this pool.
+
+        The key goes with the connection and counts for every stream on it.
+        From 15 January 2027 Soniox refuses a connection that only names it in
+        a message (https://docs.soniox.com/authentication/websocket-authentication).
+        """
         session = async_get_clientsession(self._hass)
         ws = await session.ws_connect(
             self._tts_ws_url,
+            headers={"Authorization": f"Bearer {self._entry.data[CONF_API_KEY]}"},
             heartbeat=30,
             max_msg_size=0,
         )
@@ -816,7 +843,6 @@ class SonioxTTSPool:
             CONF_TTS_AUDIO_FORMAT, DEFAULT_TTS_AUDIO_FORMAT
         )
         options: dict[str, Any] = {
-            "api_key": self._entry.data[CONF_API_KEY],
             "model": self._entry.options.get(CONF_TTS_MODEL, DEFAULT_TTS_MODEL),
             "language": self._entry.options.get(
                 CONF_TTS_LANGUAGE, DEFAULT_TTS_LANGUAGE

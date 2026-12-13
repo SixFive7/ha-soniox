@@ -11,11 +11,13 @@ import json
 from pathlib import Path
 
 import pytest
+from homeassistant.data_entry_flow import InvalidData
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.soniox.const import (
     CONF_API_KEY,
     CONF_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL,
+    CONF_ENDPOINT_SENSITIVITY,
     CONF_MAX_ENDPOINT_DELAY_MS,
     CONF_REGION,
     CONF_STT_ASYNC_MODEL,
@@ -25,12 +27,14 @@ from custom_components.soniox.const import (
     CONF_STT_MAX_COMMAND_SECONDS,
     CONF_STT_MODEL,
     CONF_STT_MQTT_LIVE_WORDS,
+    CONF_STT_MQTT_SATELLITES,
     CONF_STT_MQTT_TOPIC,
     CONF_STT_SONIOX_ENDS_TURN,
     CONF_STT_WAKE_WORD_GUARD,
     CONF_TTS_AUDIO_FORMAT,
     CONF_TTS_LANGUAGE,
     CONF_TTS_MODEL,
+    CONF_TTS_REDUCE_SILENCE,
     CONF_TTS_SAMPLE_RATE,
     CONF_TTS_SPEED,
     CONF_TTS_VOICE,
@@ -38,6 +42,8 @@ from custom_components.soniox.const import (
     REGION_US,
     endpoints_for_region,
 )
+
+from .helpers import load_entry
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -802,7 +808,7 @@ async def test_options_stt_fields_group_in_order(hass, aioclient_mock):
     result = await hass.config_entries.options.async_init(entry.entry_id)
 
     keys = [marker.schema for marker in result["data_schema"].schema]
-    assert keys[:12] == [
+    assert keys[:13] == [
         CONF_STT_MODEL,
         CONF_STT_ASYNC_MODEL,
         CONF_STT_EXTRA_LANGUAGES,
@@ -814,9 +820,10 @@ async def test_options_stt_fields_group_in_order(hass, aioclient_mock):
         CONF_STT_WAKE_WORD_GUARD,
         CONF_STT_HOME_CONTEXT,
         CONF_STT_MQTT_LIVE_WORDS,
+        CONF_STT_MQTT_SATELLITES,
         CONF_STT_MQTT_TOPIC,
     ]
-    assert keys[12] == CONF_TTS_MODEL
+    assert keys[13] == CONF_TTS_MODEL
 
 
 def test_options_strings_have_stt_language_labels():
@@ -956,11 +963,15 @@ async def test_options_live_words_reject_a_topic_mqtt_refuses(
 async def test_options_missing_live_words_fields_keep_saved_values(
     hass, aioclient_mock
 ):
-    """A form without the two fields leaves the saved switch and topic alone."""
+    """A form without the three fields leaves what they hold alone."""
     _mock_catalog(aioclient_mock)
     entry = _entry(
         hass,
-        options={CONF_STT_MQTT_LIVE_WORDS: True, CONF_STT_MQTT_TOPIC: "a/b"},
+        options={
+            CONF_STT_MQTT_LIVE_WORDS: True,
+            CONF_STT_MQTT_SATELLITES: ["assist_satellite.hall"],
+            CONF_STT_MQTT_TOPIC: "a/b",
+        },
     )
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
@@ -971,16 +982,206 @@ async def test_options_missing_live_words_fields_keep_saved_values(
     assert result["type"] == "create_entry"
     updated = hass.config_entries.async_get_entry(entry.entry_id)
     assert updated.options[CONF_STT_MQTT_LIVE_WORDS] is True
+    assert updated.options[CONF_STT_MQTT_SATELLITES] == ["assist_satellite.hall"]
     assert updated.options[CONF_STT_MQTT_TOPIC] == "a/b"
 
 
+async def test_options_live_words_from_chosen_satellites(hass, aioclient_mock):
+    """A choice of Assist satellites, several if wanted, that can be emptied."""
+    _mock_catalog(aioclient_mock)
+    entry = _entry(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    field, selector = _selector(result, CONF_STT_MQTT_SATELLITES)
+    assert field.default() == []
+    assert selector.selector_type == "entity"
+    assert selector.config["domain"] == ["assist_satellite"]
+    assert selector.config["multiple"] is True
+
+    for chosen in (["assist_satellite.hall", "assist_satellite.kitchen"], []):
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {**_BASE_FORM, CONF_STT_MQTT_SATELLITES: chosen}
+        )
+        assert result["type"] == "create_entry"
+        updated = hass.config_entries.async_get_entry(entry.entry_id)
+        assert updated.options[CONF_STT_MQTT_SATELLITES] == chosen
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        assert _selector(result, CONF_STT_MQTT_SATELLITES)[0].default() == chosen
+
+
+async def test_options_live_words_refuse_another_kind_of_entity(hass, aioclient_mock):
+    """Such as a media player, which starts no pipeline run."""
+    _mock_catalog(aioclient_mock)
+    entry = _entry(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    with pytest.raises(InvalidData):
+        await hass.config_entries.options.async_configure(
+            result["flow_id"],
+            {**_BASE_FORM, CONF_STT_MQTT_SATELLITES: ["media_player.hall"]},
+        )
+
+
 def test_options_strings_label_live_words_options():
-    """Both string files label and describe the two options and the error."""
+    """Both string files label and describe the three options and the error."""
     component = Path(__file__).parent.parent / "custom_components" / "soniox"
     for name in ("strings.json", "translations/en.json"):
         strings = json.loads((component / name).read_text(encoding="utf-8"))
         step = strings["options"]["step"]["init"]
-        for key in (CONF_STT_MQTT_LIVE_WORDS, CONF_STT_MQTT_TOPIC):
+        for key in (
+            CONF_STT_MQTT_LIVE_WORDS,
+            CONF_STT_MQTT_SATELLITES,
+            CONF_STT_MQTT_TOPIC,
+        ):
             assert step["data"][key]
             assert step["data_description"][key]
         assert strings["options"]["error"]["invalid_topic"]
+
+
+# -- shorter pauses and the sensitivity (0.3.1-mirror657.3) --------------------
+
+
+def _shown(result: dict) -> dict:
+    """Return the values with which a form opens."""
+    return {field.schema: field.default() for field in result["data_schema"].schema}
+
+
+async def test_options_show_shorter_pauses_and_the_sensitivity(hass, mock_catalog):
+    """Both fields are on the form with the saved value."""
+    entry = await load_entry(
+        hass,
+        mock_catalog,
+        {CONF_TTS_REDUCE_SILENCE: True, CONF_ENDPOINT_SENSITIVITY: 0.3},
+    )
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+
+    field, selector = _selector(result, CONF_TTS_REDUCE_SILENCE)
+    assert field.default() is True
+    assert selector.selector_type == "boolean"
+    field, selector = _selector(result, CONF_ENDPOINT_SENSITIVITY)
+    assert field.default() == 0.3
+    assert selector.selector_type == "number"
+    assert selector.config["min"] == -1.0
+    assert selector.config["max"] == 1.0
+    assert selector.config["step"] == 0.1
+    assert selector.config["mode"] == "box"
+
+
+async def test_options_shorter_pauses_only_for_a_model_that_can(hass, mock_catalog):
+    """Without the field on the form, saving keeps the stored value."""
+    saved = {CONF_TTS_MODEL: "tts-rt-v1", CONF_TTS_REDUCE_SILENCE: True}
+    entry = await load_entry(hass, mock_catalog, saved)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    shown = _shown(result)
+    assert CONF_TTS_REDUCE_SILENCE not in shown
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], shown
+    )
+
+    assert result["type"] == "create_entry"
+    assert entry.options[CONF_TTS_REDUCE_SILENCE] is True
+
+
+async def test_options_an_old_client_keeps_the_saved_sensitivity(hass, mock_catalog):
+    """A form sent without the field does not set it back to 0."""
+    entry = await load_entry(hass, mock_catalog, {CONF_ENDPOINT_SENSITIVITY: -0.4})
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {})
+
+    assert result["type"] == "create_entry"
+    assert entry.options[CONF_ENDPOINT_SENSITIVITY] == -0.4
+
+
+@pytest.mark.parametrize(
+    ("entered", "saved"), [(0.1 + 0.2, 0.3), (-1, -1.0), (0, 0.0)]
+)
+async def test_options_sensitivity_is_saved_like_the_entity_saves_it(
+    hass, mock_catalog, entered, saved
+):
+    """A number with two decimals, whatever the browser sends."""
+    entry = await load_entry(hass, mock_catalog)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+
+    await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_ENDPOINT_SENSITIVITY: entered}
+    )
+
+    assert entry.options[CONF_ENDPOINT_SENSITIVITY] == saved
+    assert type(entry.options[CONF_ENDPOINT_SENSITIVITY]) is float
+
+
+async def test_options_an_open_form_does_not_undo_a_change(hass, mock_catalog):
+    """A setting entity changed values while an administrator had the form open.
+
+    The form sends every field back. What the administrator left alone keeps
+    the new value; what they changed is theirs.
+    """
+    entry = await load_entry(
+        hass, mock_catalog, {CONF_TTS_VOICE: "Maya", CONF_TTS_SPEED: 1.0}
+    )
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    shown = _shown(result)
+
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            CONF_TTS_VOICE: "Arthur",
+            CONF_TTS_SPEED: 1.2,
+            CONF_ENDPOINT_SENSITIVITY: 0.5,  # was not saved before
+        },
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {**shown, CONF_TTS_SPEED: 0.9, CONF_MAX_ENDPOINT_DELAY_MS: 1500},
+    )
+
+    assert result["type"] == "create_entry"
+    assert entry.options[CONF_TTS_VOICE] == "Arthur"
+    assert entry.options[CONF_ENDPOINT_SENSITIVITY] == 0.5
+    assert entry.options[CONF_TTS_SPEED] == 0.9
+    assert entry.options[CONF_MAX_ENDPOINT_DELAY_MS] == 1500
+
+
+async def test_options_a_form_shown_again_keeps_both_sides(hass, mock_catalog):
+    """After a rejected topic too, only the fields that were changed count."""
+    entry = await load_entry(hass, mock_catalog, {CONF_TTS_VOICE: "Maya"})
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+
+    hass.config_entries.async_update_entry(entry, options={CONF_TTS_VOICE: "Arthur"})
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            **_shown(result),
+            CONF_MAX_ENDPOINT_DELAY_MS: 1500,
+            CONF_STT_MQTT_TOPIC: "words/#",
+        },
+    )
+    assert result["errors"] == {CONF_STT_MQTT_TOPIC: "invalid_topic"}
+    again = _shown(result)
+    assert again[CONF_TTS_VOICE] == "Arthur"
+    assert again[CONF_MAX_ENDPOINT_DELAY_MS] == 1500
+
+    hass.config_entries.async_update_entry(entry, options={CONF_TTS_VOICE: "Nina"})
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**again, CONF_STT_MQTT_TOPIC: "words/live"}
+    )
+
+    assert result["type"] == "create_entry"
+    assert entry.options[CONF_TTS_VOICE] == "Nina"
+    assert entry.options[CONF_MAX_ENDPOINT_DELAY_MS] == 1500
+    assert entry.options[CONF_STT_MQTT_TOPIC] == "words/live"
+
+
+async def test_options_every_field_has_a_label(hass, mock_catalog):
+    """In strings.json and in the English file that Home Assistant loads."""
+    entry = await load_entry(hass, mock_catalog)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    component = Path(__file__).parent.parent / "custom_components" / "soniox"
+
+    for name in ("strings.json", "translations/en.json"):
+        strings = json.loads((component / name).read_text(encoding="utf-8"))
+        labels = strings["options"]["step"]["init"]["data"]
+        assert set(_shown(result)) == set(labels)

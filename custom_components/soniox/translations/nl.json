@@ -1,0 +1,45 @@
+{
+  "entity": {
+    "number": {
+      "tts_speed": {
+        "name": "Spreeksnelheid"
+      },
+      "max_endpoint_delay_ms": {
+        "name": "Langste wachttijd na het spreken"
+      },
+      "endpoint_latency_adjustment_level": {
+        "name": "Sneller einde van het spreken"
+      },
+      "endpoint_sensitivity": {
+        "name": "Gevoeligheid voor het einde van het spreken"
+      },
+      "stt_max_command_seconds": {
+        "name": "Maximale lengte van een opdracht"
+      }
+    },
+    "select": {
+      "tts_voice": {
+        "name": "Stem",
+        "state_attributes": {
+          "voices": {
+            "name": "Stemmen"
+          }
+        }
+      }
+    },
+    "switch": {
+      "tts_reduce_silence": {
+        "name": "Kortere pauzes"
+      },
+      "stt_language_identification": {
+        "name": "Gesproken taal herkennen"
+      },
+      "stt_wake_word_guard": {
+        "name": "Doorluisteren na een rest van het wekwoord"
+      },
+      "stt_mqtt_live_words": {
+        "name": "Live woorden"
+      }
+    }
+  }
+}

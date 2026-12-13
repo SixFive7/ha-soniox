@@ -93,8 +93,8 @@ def _b64(data: bytes) -> str:
 
 
 def _configs(ws) -> list:
-    """Per-stream config frames (they carry the api_key)."""
-    return [s for s in ws.sent if isinstance(s, dict) and "api_key" in s]
+    """Per-stream config frames (they name the model)."""
+    return [s for s in ws.sent if isinstance(s, dict) and "model" in s]
 
 
 def _texts(ws) -> list:
@@ -109,6 +109,12 @@ def _texts(ws) -> list:
 def _text_ends(ws) -> list:
     """text_end frames (the end-of-message finalize or a replay)."""
     return [s for s in ws.sent if isinstance(s, dict) and s.get("text_end")]
+
+
+def _told_the_end(ws, index: int) -> bool:
+    """True once the stream of the index-th text was told that the text is over."""
+    stream_id = _sid_for_text(ws, index)
+    return any(end["stream_id"] == stream_id for end in _text_ends(ws))
 
 
 def _tts_conns(factory) -> list:
@@ -337,7 +343,8 @@ async def test_retired_text_is_replayed_and_stray_400_ignored(
         return {"audio": _b64(b"BBB"), "stream_id": _sid_for_text(ws, 1)}
 
     async def _b_end(ws):
-        await _wait_for(lambda: len(_text_ends(ws)) >= 2)
+        # A itself gets no text_end when it is retired just before the text ends.
+        await _wait_for(lambda: _told_the_end(ws, 1))
         return {"terminated": True, "stream_id": _sid_for_text(ws, 1)}
 
     ws = mock_soniox_ws([_retire_after_text, _stray_400, _b_audio, _b_end], url=_TTS_URL)
@@ -353,6 +360,163 @@ async def test_retired_text_is_replayed_and_stray_400_ignored(
     assert texts[0]["stream_id"] != texts[1]["stream_id"]
     assert texts[1]["text"] == "Hello"
     assert len(_tts_conns(mock_soniox_ws)) == 1
+    await _unload(hass, entry)
+
+
+def _retired_first(ws) -> dict:
+    """Return Soniox's frame that retires the stream of the first text."""
+    return {
+        "stream_id": _sid_for_text(ws, 0),
+        "error_code": 408,
+        "error_type": "request_timeout",
+        "error_message": "request timeout",
+    }
+
+
+async def _spoken_once(hass, entry, ws, reply) -> None:
+    """Assert that the text was replayed on a second stream, and spoken there."""
+    assert await asyncio.wait_for(reply, timeout=10) == [b"BBB"]
+    first, second = _texts(ws)
+    assert (first["text"], second["text"]) == ("Hello", "Hello")
+    assert first["stream_id"] != second["stream_id"]
+    ends = [end["stream_id"] for end in _text_ends(ws)]
+    assert ends.count(second["stream_id"]) == 1
+    await _unload(hass, entry)
+
+
+@pytest.mark.parametrize("steps", range(10))
+async def test_retirement_right_after_the_text_is_replayed(
+    hass, aioclient_mock, mock_soniox_ws, steps
+):
+    """Soniox retires the stream a few steps of the event loop after the text.
+
+    In one of those steps the reply ended in silence: the stream was finished
+    and the text was over, and why the stream finished was not looked at.
+    """
+    entry, tts = await _setup_entry(hass, aioclient_mock)
+    gen = _ScriptedGen()
+
+    async def _retire(ws):
+        await _wait_for(lambda: _texts(ws))
+        gen.close()
+        for _ in range(steps):
+            await asyncio.sleep(0)
+        return _retired_first(ws)
+
+    async def _speak(ws):
+        await _wait_for(lambda: len(_texts(ws)) >= 2 and _told_the_end(ws, 1))
+        return {
+            "audio": _b64(b"BBB"),
+            "terminated": True,
+            "stream_id": _sid_for_text(ws, 1),
+        }
+
+    ws = mock_soniox_ws([_retire, _speak], url=_TTS_URL)
+    reply = asyncio.create_task(_collect(tts, gen, _pcm()))
+    gen.push("Hello")
+
+    await _spoken_once(hass, entry, ws, reply)
+
+
+async def test_retirement_while_the_end_is_sent_is_replayed(
+    hass, aioclient_mock, mock_soniox_ws
+):
+    """On a slow connection, the stream is retired while its text_end goes out."""
+    entry, tts = await _setup_entry(hass, aioclient_mock)
+    gen = _ScriptedGen()
+    sending = asyncio.Event()
+    retired = asyncio.Event()
+
+    async def _retire(ws):
+        await sending.wait()
+        return _retired_first(ws)
+
+    async def _speak(ws):
+        # Asked for after the frame before it was dealt with.
+        retired.set()
+        await _wait_for(lambda: len(_texts(ws)) >= 2 and _told_the_end(ws, 1))
+        return {
+            "audio": _b64(b"BBB"),
+            "terminated": True,
+            "stream_id": _sid_for_text(ws, 1),
+        }
+
+    ws = mock_soniox_ws([_retire, _speak], url=_TTS_URL)
+    send_json = ws.send_json
+
+    async def _slow_send_json(data, **kwargs):
+        await send_json(data, **kwargs)
+        if data.get("text_end"):
+            sending.set()
+            await retired.wait()
+
+    ws.send_json = _slow_send_json
+    reply = asyncio.create_task(_collect(tts, gen, _pcm()))
+    gen.push("Hello")
+    gen.close()
+
+    await _spoken_once(hass, entry, ws, reply)
+
+
+async def test_retirement_before_the_text_is_over_leaves_the_new_stream_open(
+    hass, aioclient_mock, mock_soniox_ws
+):
+    """The rest of the reply goes to the stream that got the text again."""
+    entry, tts = await _setup_entry(hass, aioclient_mock)
+    gen = _ScriptedGen()
+
+    async def _retire(ws):
+        await _wait_for(lambda: _texts(ws))
+        return _retired_first(ws)
+
+    async def _speak(ws):
+        await _wait_for(lambda: len(_texts(ws)) >= 3 and _told_the_end(ws, 1))
+        return {
+            "audio": _b64(b"BBB"),
+            "terminated": True,
+            "stream_id": _sid_for_text(ws, 1),
+        }
+
+    ws = mock_soniox_ws([_retire, _speak], url=_TTS_URL)
+    reply = asyncio.create_task(_collect(tts, gen, _pcm()))
+    gen.push("Let me check")
+    await _wait_for(lambda: len(_texts(ws)) >= 2)
+    gen.push(" the garage.")
+    gen.close()
+
+    assert await asyncio.wait_for(reply, timeout=10) == [b"BBB"]
+    texts = _texts(ws)
+    assert [text["text"] for text in texts] == [
+        "Let me check",
+        "Let me check",
+        " the garage.",
+    ]
+    assert texts[0]["stream_id"] != texts[1]["stream_id"] == texts[2]["stream_id"]
+    assert [end["stream_id"] for end in _text_ends(ws)] == [texts[1]["stream_id"]]
+    await _unload(hass, entry)
+
+
+async def test_retirement_after_the_text_was_spoken_ends_the_reply(
+    hass, aioclient_mock, mock_soniox_ws
+):
+    """There is nothing to repeat then, and nothing to wait for."""
+    entry, tts = await _setup_entry(hass, aioclient_mock)
+    gen = _ScriptedGen()
+
+    async def _speak(ws):
+        await _wait_for(lambda: _text_ends(ws))
+        return {"audio": _b64(b"AAA"), "stream_id": _sid_for_text(ws, 0)}
+
+    async def _retire(ws):
+        return _retired_first(ws)
+
+    ws = mock_soniox_ws([_speak, _retire, asyncio.Event()], url=_TTS_URL)
+    reply = asyncio.create_task(_collect(tts, gen, _pcm()))
+    gen.push("Hello")
+    gen.close()
+
+    assert await asyncio.wait_for(reply, timeout=10) == [b"AAA"]
+    assert len(_texts(ws)) == 1
     await _unload(hass, entry)
 
 

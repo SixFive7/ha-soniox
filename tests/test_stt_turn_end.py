@@ -18,11 +18,12 @@ import re
 from unittest.mock import patch
 
 import pytest
-from homeassistant.components import assist_pipeline, stt
+from homeassistant.components import assist_pipeline, conversation, stt
 from homeassistant.components.assist_pipeline.pipeline import (
     async_get_pipelines,
     async_update_pipeline,
 )
+from homeassistant.components.conversation import chat_log
 from homeassistant.components.stt import (
     AudioBitRates,
     AudioChannels,
@@ -37,7 +38,12 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import Context
 from homeassistant.helpers.entity_platform import DATA_ENTITY_PLATFORM
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    MockModule,
+    mock_integration,
+    setup_test_component_platform,
+)
 
 from custom_components.soniox import stt as stt_module
 from custom_components.soniox.const import (
@@ -510,7 +516,7 @@ def test_wake_word_leftover_is_one_short_early_word(text, speech_end_ms, expecte
     assert stt_module._is_wake_word_leftover(text, speech_end_ms) is expected
 
 
-async def _soniox_pipeline(hass, stt_entity_id: str) -> None:
+async def _soniox_pipeline(hass, stt_entity_id: str, **changes) -> None:
     """Point every Assist pipeline at the Soniox realtime STT, without TTS."""
     assert await async_setup_component(hass, "homeassistant", {}) is True
     assert await async_setup_component(hass, "assist_pipeline", {}) is True
@@ -522,6 +528,7 @@ async def _soniox_pipeline(hass, stt_entity_id: str) -> None:
             stt_engine=stt_entity_id,
             stt_language="en",
             tts_engine=None,
+            **changes,
         )
 
 
@@ -590,3 +597,228 @@ async def test_assist_pipeline_vad_ends_the_command_only_when_switched_off(
         # Home Assistant's VAD closed the stream during the pause.
         assert _audio_ms(ws) < 3000
         assert _audio_ended(ws)
+
+
+# -- the answer to a question of the assistant ----------------------------------
+
+QUESTION = "Shall I really switch off the freezer?"
+STATEMENT = "The freezer is off."
+# One short word within the first 1.5 s: an answer, or a wake-word leftover.
+_ONE_WORD = [_word("Ja", 300), _word(".", 360)]
+_HELD = "no more speech after a wake-word leftover"
+
+
+class _Assistant(conversation.ConversationEntity):
+    """A conversation agent that keeps the chat log, as those of an LLM do."""
+
+    _attr_name = "Assistant"
+    reply = ""
+
+    @property
+    def supported_languages(self) -> str:
+        return "*"
+
+    async def _async_handle_message(self, user_input, chat_log):
+        chat_log.async_add_assistant_content_without_tools(
+            conversation.AssistantContent(agent_id=self.entity_id, content=self.reply)
+        )
+        return conversation.async_get_result_from_chat_log(user_input, chat_log)
+
+
+@pytest.fixture
+async def assistant(hass, mock_catalog):
+    """Let Home Assistant's pipeline use Soniox and an agent that can ask."""
+    agent = _Assistant()
+    mock_integration(hass, MockModule("test"))
+    setup_test_component_platform(
+        hass, conversation.DOMAIN, [agent], from_config_entry=True
+    )
+    for component in ("homeassistant", conversation.DOMAIN, "test"):
+        assert await async_setup_component(hass, component, {}) is True
+    entry = MockConfigEntry(domain="test", state=ConfigEntryState.LOADED)
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_forward_entry_setups(entry, [conversation.DOMAIN])
+    await hass.async_block_till_done()
+    realtime, _ = await _setup_entry(hass, mock_catalog, _GUARD_OPTIONS)
+    await _soniox_pipeline(
+        hass, realtime.entity_id, conversation_engine=agent.entity_id
+    )
+    return agent
+
+
+async def _turn(hass, mock_soniox_ws, *frames, talks_in="ours", until="stt"):
+    """Give one command through the pipeline; return the events and the session."""
+    ws = mock_soniox_ws([*frames, _after_audio_end({"finished": True})])
+    events: list[assist_pipeline.PipelineEvent] = []
+    stream = _audio(TENTH_SECOND, 100)
+    await asyncio.wait_for(
+        assist_pipeline.async_pipeline_from_audio_stream(
+            hass,
+            context=Context(),
+            event_callback=events.append,
+            stt_metadata=_metadata(language=""),
+            stt_stream=stream,
+            conversation_id=talks_in,
+            audio_settings=assist_pipeline.AudioSettings(is_vad_enabled=False),
+            end_stage=assist_pipeline.PipelineStage(until),
+        ),
+        timeout=5,
+    )
+    await stream.aclose()
+    return {event.type: event.data for event in events}, ws
+
+
+async def _the_assistant_says(hass, mock_soniox_ws, assistant, reply, talks_in):
+    """Let the assistant reply to a command; return what Home Assistant does next."""
+    assistant.reply = reply
+    command = {"tokens": [_word("Switch off the freezer", 1100), _END]}
+    events, _ = await _turn(
+        hass,
+        mock_soniox_ws,
+        _after_audio(1200, command),
+        talks_in=talks_in,
+        until="intent",
+    )
+    return events["intent-end"]["intent_output"]["continue_conversation"]
+
+
+async def _one_word(hass, mock_soniox_ws, caplog) -> tuple[str, float]:
+    """Say "Ja."; return why the turn ended and after how much audio."""
+    caplog.clear()
+    caplog.set_level(logging.DEBUG, logger="custom_components.soniox.stt")
+    events, ws = await _turn(
+        hass, mock_soniox_ws, _after_audio(1200, {"tokens": [*_ONE_WORD, _END]})
+    )
+    assert events["stt-end"]["stt_output"]["text"] == "Ja."
+    return _reason(caplog), _audio_ms(ws)
+
+
+def _warnings(caplog) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "custom_components.soniox.stt"
+        and record.levelno >= logging.WARNING
+    ]
+
+
+async def test_one_word_that_answers_a_question_ends_the_turn_at_once(
+    hass, mock_soniox_ws, assistant, caplog
+):
+    """Home Assistant opens the microphone itself, so there is no wake word."""
+    assert await _the_assistant_says(
+        hass, mock_soniox_ws, assistant, QUESTION, "ours"
+    ), "Home Assistant would not open the microphone again"
+
+    reason, audio_ms = await _one_word(hass, mock_soniox_ws, caplog)
+
+    assert reason == "endpoint detected"
+    # At Soniox's endpoint, not a grace period of 1 s later.
+    assert 1200 <= audio_ms < 2200
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        [],
+        [("ours", STATEMENT)],
+        [("ours", QUESTION), ("ours", STATEMENT)],
+        [("theirs", QUESTION)],
+        [("ours", STATEMENT), ("theirs", QUESTION)],
+    ],
+    ids=[
+        "first-turn",
+        "after-a-statement",
+        "after-an-answered-question",
+        "first-turn-others-were-asked",
+        "after-a-statement-others-were-asked",
+    ],
+)
+async def test_one_word_that_answers_nothing_is_held(
+    hass, mock_soniox_ws, assistant, caplog, said
+):
+    """Only the last words of the assistant in this very conversation count."""
+    for conversation_id, reply in said:
+        asks = await _the_assistant_says(
+            hass, mock_soniox_ws, assistant, reply, conversation_id
+        )
+        assert asks is (reply == QUESTION)
+
+    reason, audio_ms = await _one_word(hass, mock_soniox_ws, caplog)
+
+    assert reason == _HELD
+    assert 2200 <= audio_ms <= 2300
+
+
+async def test_an_endpoint_before_the_answer_does_not_end_the_turn(
+    hass, mock_soniox_ws, assistant
+):
+    """The user may think before the answer, so the guard still skips that one."""
+    await _the_assistant_says(hass, mock_soniox_ws, assistant, QUESTION, "ours")
+
+    events, ws = await _turn(
+        hass,
+        mock_soniox_ws,
+        _after_audio(500, {"tokens": [_END]}),
+        _after_audio(2000, {"tokens": [_word("Ja.", 1400), _END]}),
+    )
+
+    assert events["stt-end"]["stt_output"]["text"] == "Ja."
+    assert not _audio_ended(ws)
+
+
+def _no_chat_logs(hass, monkeypatch) -> None:
+    monkeypatch.delattr(chat_log, "DATA_CHAT_LOGS")
+
+
+def _other_chat_logs(hass, monkeypatch) -> None:
+    monkeypatch.setitem(hass.data, chat_log.DATA_CHAT_LOGS, ["a list"])
+
+
+def _no_word_about_questions(hass, monkeypatch) -> None:
+    monkeypatch.delattr(chat_log.ChatLog, "continue_conversation")
+
+
+def _another_word_about_questions(hass, monkeypatch) -> None:
+    monkeypatch.setattr(chat_log.ChatLog, "continue_conversation", lambda self: True)
+
+
+@pytest.mark.parametrize(
+    ("change", "warnings"),
+    [
+        (_no_chat_logs, 1),
+        (_other_chat_logs, 1),
+        (_no_word_about_questions, 1),
+        (_another_word_about_questions, 0),
+    ],
+)
+async def test_a_changed_home_assistant_holds_every_single_word(
+    hass, mock_soniox_ws, assistant, caplog, monkeypatch, change, warnings
+):
+    """The guard works as in any turn, and the log says why once."""
+    await _the_assistant_says(hass, mock_soniox_ws, assistant, QUESTION, "ours")
+    change(hass, monkeypatch)
+
+    for expected in (warnings, 0):
+        reason, _ = await _one_word(hass, mock_soniox_ws, caplog)
+
+        assert reason == _HELD
+        assert len(_warnings(caplog)) == expected
+        assert all("a one-word answer" in message for message in _warnings(caplog))
+
+
+async def test_without_the_guard_the_conversation_is_not_looked_at(
+    hass, mock_soniox_ws, assistant, caplog, monkeypatch
+):
+    """Every endpoint ends the turn then, so there is nothing to warn about."""
+    await _the_assistant_says(hass, mock_soniox_ws, assistant, QUESTION, "ours")
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, CONF_STT_WAKE_WORD_GUARD: False}
+    )
+    _no_chat_logs(hass, monkeypatch)
+
+    reason, _ = await _one_word(hass, mock_soniox_ws, caplog)
+
+    assert reason == "endpoint detected"
+    assert _warnings(caplog) == []

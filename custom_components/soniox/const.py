@@ -20,6 +20,8 @@ CONF_STT_LANGUAGE_IDENTIFICATION: Final = "stt_language_identification"
 DEFAULT_STT_LANGUAGE_IDENTIFICATION: Final = False
 CONF_MAX_ENDPOINT_DELAY_MS: Final = "max_endpoint_delay_ms"
 CONF_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL: Final = "endpoint_latency_adjustment_level"
+# How easily Soniox takes a pause for the end of speech.
+CONF_ENDPOINT_SENSITIVITY: Final = "endpoint_sensitivity"
 # Soniox endpoint detection alone ends the turn: Home Assistant 2026.5+ then
 # runs no silence detection of its own for the realtime STT entity.
 CONF_STT_SONIOX_ENDS_TURN: Final = "stt_soniox_ends_turn"
@@ -37,6 +39,10 @@ DEFAULT_STT_WAKE_WORD_GUARD: Final = True
 # broker, where every client allowed to subscribe can read it.
 CONF_STT_MQTT_LIVE_WORDS: Final = "stt_mqtt_live_words"
 DEFAULT_STT_MQTT_LIVE_WORDS: Final = False
+# The Assist satellites whose words may be published. Empty: everybody's. Once
+# one is chosen, a request whose origin cannot be told publishes nothing either.
+CONF_STT_MQTT_SATELLITES: Final = "stt_mqtt_satellites"
+DEFAULT_STT_MQTT_SATELLITES: Final[tuple[str, ...]] = ()
 CONF_STT_MQTT_TOPIC: Final = "stt_mqtt_topic"
 DEFAULT_STT_MQTT_TOPIC: Final = "soniox/live"
 CONF_TTS_MODEL: Final = "tts_model"
@@ -47,6 +53,10 @@ CONF_TTS_SAMPLE_RATE: Final = "tts_sample_rate"
 CONF_TTS_SPEED: Final = "tts_speed"
 DEFAULT_TTS_SPEED: Final = 1.0
 ATTR_SPEED: Final = "speed"  # per-request option key (not an HA constant)
+# Shorter pauses between the words; not every model supports it.
+CONF_TTS_REDUCE_SILENCE: Final = "tts_reduce_silence"
+DEFAULT_TTS_REDUCE_SILENCE: Final = False
+ATTR_REDUCE_SILENCE: Final = "reduce_silence"  # per-request option key
 # HA's own ATTR_PREFERRED_BITRATE exists only from 2026.9; the string is the
 # public option key HA reads to decide whether to skip its ffmpeg conversion.
 ATTR_PREFERRED_BITRATE: Final = "preferred_bitrate"
@@ -107,11 +117,11 @@ TTS_MODELS: Final = ["tts-rt-v2"]
 # Defaults
 DEFAULT_STT_MODEL: Final = "stt-rt-v6"
 DEFAULT_STT_ASYNC_MODEL: Final = "stt-async-v6"
-# Soniox endpoint detection defaults. The selector bounds in config_flow.py
-# stay here as literals because Soniox owns those limits, not this integration.
+# Soniox endpoint detection defaults; options.py holds the ranges.
 # https://soniox.com/docs/stt/rt/endpoint-detection
 DEFAULT_MAX_ENDPOINT_DELAY_MS: Final = 2000
 DEFAULT_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL: Final = 0
+DEFAULT_ENDPOINT_SENSITIVITY: Final = 0.0
 DEFAULT_TTS_MODEL: Final = "tts-rt-v2"
 DEFAULT_TTS_VOICE: Final = "Maya"
 DEFAULT_TTS_LANGUAGE: Final = "en"

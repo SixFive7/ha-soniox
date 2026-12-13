@@ -20,32 +20,31 @@ from homeassistant.components.tts import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import SonioxConfigEntry
 from .catalog import DEFAULT_SPEED_MAX, DEFAULT_SPEED_MIN
 from .const import (
     ATTR_PREFERRED_BITRATE,
+    ATTR_REDUCE_SILENCE,
     ATTR_SPEED,
-    CONF_API_KEY,
-    CONF_REGION,
     CONF_TTS_LANGUAGE,
     CONF_TTS_MODEL,
+    CONF_TTS_REDUCE_SILENCE,
     CONF_TTS_SAMPLE_RATE,
     CONF_TTS_SPEED,
     CONF_TTS_VOICE,
-    DEFAULT_REGION,
     DEFAULT_TTS_LANGUAGE,
     DEFAULT_TTS_MODEL,
+    DEFAULT_TTS_REDUCE_SILENCE,
     DEFAULT_TTS_SAMPLE_RATE,
     DEFAULT_TTS_SPEED,
     DEFAULT_TTS_VOICE,
-    DOMAIN,
-    REGION_LABELS,
     SUPPORTED_LANGUAGES,
     tts_unique_id,
 )
+from .entity import soniox_device_info
+from .options import can_reduce_silence, selected_tts_model
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -95,14 +94,7 @@ class SonioxTTSEntity(TextToSpeechEntity):
     def __init__(self, entry: SonioxConfigEntry) -> None:
         self._entry = entry
         self._attr_unique_id = tts_unique_id(entry.entry_id)
-        region = entry.data.get(CONF_REGION, DEFAULT_REGION)
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.entry_id)},
-            name=f"Soniox ({REGION_LABELS.get(region, REGION_LABELS[DEFAULT_REGION])})",
-            manufacturer="Soniox",
-            model="Speech AI",
-            entry_type=DeviceEntryType.SERVICE,
-        )
+        self._attr_device_info = soniox_device_info(entry)
 
     @property
     def default_language(self) -> str:
@@ -120,6 +112,7 @@ class SonioxTTSEntity(TextToSpeechEntity):
         return [
             ATTR_VOICE,
             ATTR_SPEED,
+            ATTR_REDUCE_SILENCE,
             ATTR_PREFERRED_FORMAT,
             ATTR_PREFERRED_SAMPLE_RATE,
             ATTR_PREFERRED_SAMPLE_CHANNELS,
@@ -129,18 +122,26 @@ class SonioxTTSEntity(TextToSpeechEntity):
 
     @property
     def default_options(self) -> dict[str, Any]:
-        return {
+        # Home Assistant merges these into a request when the request starts,
+        # and caches the audio under the result. So a running reply keeps its
+        # voice and speed, and a changed setting never plays old audio.
+        options = {
             ATTR_VOICE: self._entry.options.get(CONF_TTS_VOICE, DEFAULT_TTS_VOICE),
             ATTR_SPEED: self._entry.options.get(CONF_TTS_SPEED, DEFAULT_TTS_SPEED),
         }
+        # Only when it changes the audio: without it the key stays the same.
+        if can_reduce_silence(self._entry) and self._entry.options.get(
+            CONF_TTS_REDUCE_SILENCE, DEFAULT_TTS_REDUCE_SILENCE
+        ):
+            options[ATTR_REDUCE_SILENCE] = True
+        return options
 
     @callback
     def async_get_supported_voices(self, language: str) -> list[Voice]:
         # Soniox voices speak every supported language, so the same list applies.
         # Pull from the pre-parsed live catalog; a miss on the selected model
         # degrades to an empty picker rather than a stale hardcoded list.
-        model_id = self._entry.options.get(CONF_TTS_MODEL, DEFAULT_TTS_MODEL)
-        model = self._entry.runtime_data.catalog.models.get(model_id)
+        model = selected_tts_model(self._entry)
         voices = model.voices + model.custom_voices if model else ()
         return [Voice(voice_id=v.voice_id, name=v.label) for v in voices]
 
@@ -213,8 +214,7 @@ class SonioxTTSEntity(TextToSpeechEntity):
         entry ⇒ fall back to the payload default bounds (catalog defaults
         0.7/1.3 surface through CatalogModel when the payload omits bounds).
         """
-        model_id = self._entry.options.get(CONF_TTS_MODEL, DEFAULT_TTS_MODEL)
-        model = self._entry.runtime_data.catalog.models.get(model_id)
+        model = selected_tts_model(self._entry)
         if model is not None and not model.supports_speed_adjustment:
             return None
 
@@ -234,6 +234,18 @@ class SonioxTTSEntity(TextToSpeechEntity):
         speed_min = model.speed_min if model is not None else DEFAULT_SPEED_MIN
         speed_max = model.speed_max if model is not None else DEFAULT_SPEED_MAX
         return max(speed_min, min(speed_max, speed))
+
+    def _resolve_reduce_silence(self, options: dict[str, Any]) -> bool:
+        """Return True when the request is to have shorter pauses.
+
+        Only the request itself counts, not the saved setting: that is already
+        in `default_options`, and a setting that changed since would put this
+        audio in Home Assistant's cache under the wrong key.
+        """
+        wanted = options.get(ATTR_REDUCE_SILENCE)
+        if isinstance(wanted, str):  # from the address of a media source
+            wanted = wanted.strip().lower() in ("true", "yes", "on", "1")
+        return bool(wanted) and can_reduce_silence(self._entry)
 
     async def _stream_audio(
         self, request: TTSAudioRequest, audio_format: str
@@ -260,7 +272,6 @@ class SonioxTTSEntity(TextToSpeechEntity):
         self, request: TTSAudioRequest, audio_format: str
     ) -> dict[str, Any]:
         """Resolve the per-stream config for a streaming request."""
-        api_key: str = self._entry.data[CONF_API_KEY]
         model = self._entry.options.get(CONF_TTS_MODEL, DEFAULT_TTS_MODEL)
         voice = request.options.get(
             ATTR_VOICE,
@@ -268,7 +279,6 @@ class SonioxTTSEntity(TextToSpeechEntity):
         )
         language = (request.language or self.default_language).split("-", 1)[0].lower()
         options: dict[str, Any] = {
-            "api_key": api_key,
             "model": model,
             "language": language,
             "voice": voice,
@@ -280,4 +290,6 @@ class SonioxTTSEntity(TextToSpeechEntity):
                 options["bitrate"] = bitrate
         if (speed := self._resolve_speed(request.options)) is not None:
             options["speed"] = speed
+        if self._resolve_reduce_silence(request.options):
+            options["reduce_silence"] = True
         return options

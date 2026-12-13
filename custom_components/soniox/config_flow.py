@@ -18,6 +18,8 @@ from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     BooleanSelector,
+    EntitySelector,
+    EntitySelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -38,6 +40,7 @@ from .catalog import (
 from .const import (
     CONF_API_KEY,
     CONF_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL,
+    CONF_ENDPOINT_SENSITIVITY,
     CONF_MAX_ENDPOINT_DELAY_MS,
     CONF_REGION,
     CONF_STT_ASYNC_MODEL,
@@ -47,16 +50,19 @@ from .const import (
     CONF_STT_MAX_COMMAND_SECONDS,
     CONF_STT_MODEL,
     CONF_STT_MQTT_LIVE_WORDS,
+    CONF_STT_MQTT_SATELLITES,
     CONF_STT_MQTT_TOPIC,
     CONF_STT_SONIOX_ENDS_TURN,
     CONF_STT_WAKE_WORD_GUARD,
     CONF_TTS_AUDIO_FORMAT,
     CONF_TTS_LANGUAGE,
     CONF_TTS_MODEL,
+    CONF_TTS_REDUCE_SILENCE,
     CONF_TTS_SAMPLE_RATE,
     CONF_TTS_SPEED,
     CONF_TTS_VOICE,
     DEFAULT_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL,
+    DEFAULT_ENDPOINT_SENSITIVITY,
     DEFAULT_MAX_ENDPOINT_DELAY_MS,
     DEFAULT_REGION,
     DEFAULT_STT_ASYNC_MODEL,
@@ -66,12 +72,14 @@ from .const import (
     DEFAULT_STT_MAX_COMMAND_SECONDS,
     DEFAULT_STT_MODEL,
     DEFAULT_STT_MQTT_LIVE_WORDS,
+    DEFAULT_STT_MQTT_SATELLITES,
     DEFAULT_STT_MQTT_TOPIC,
     DEFAULT_STT_SONIOX_ENDS_TURN,
     DEFAULT_STT_WAKE_WORD_GUARD,
     DEFAULT_TTS_AUDIO_FORMAT,
     DEFAULT_TTS_LANGUAGE,
     DEFAULT_TTS_MODEL,
+    DEFAULT_TTS_REDUCE_SILENCE,
     DEFAULT_TTS_SAMPLE_RATE,
     DEFAULT_TTS_SPEED,
     DEFAULT_TTS_VOICE,
@@ -86,6 +94,13 @@ from .const import (
     TTS_MODELS,
     endpoints_for_region,
     is_valid_publish_topic,
+)
+from .options import (
+    ENDPOINT_LATENCY_LEVEL,
+    ENDPOINT_SENSITIVITY,
+    MAX_COMMAND_SECONDS,
+    MAX_ENDPOINT_DELAY,
+    NumberOption,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -123,6 +138,18 @@ def _stt_language_options(
             )
             options.append(SelectOptionDict(value=language.code, label=label))
     return options
+
+
+def _number_box(option: NumberOption) -> NumberSelector:
+    """Return a box for a numeric option, with the option's own range."""
+    return NumberSelector(
+        NumberSelectorConfig(
+            min=option.minimum,
+            max=option.maximum,
+            step=option.step,
+            mode=NumberSelectorMode.BOX,
+        )
+    )
 
 
 def _region_selector() -> SelectSelector:
@@ -315,6 +342,9 @@ class SonioxConfigFlow(ConfigFlow, domain=DOMAIN):
 class SonioxOptionsFlow(OptionsFlow):
     """Per-engine defaults that the user can change without re-adding the entry."""
 
+    # What was saved when the form opened, as the form shows it.
+    _opened_with: dict[str, Any] | None = None
+
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -322,6 +352,13 @@ class SonioxOptionsFlow(OptionsFlow):
         errors: dict[str, str] = {}
         if user_input is not None:
             saved = self.config_entry.options
+            # The form saves every field, and a setting entity may have changed
+            # one while it was open: a field that was left alone here keeps the
+            # value that is saved now.
+            opened_with = self._opened_with or {}
+            for key, shown in opened_with.items():
+                if key in saved and user_input.get(key) == shown:
+                    user_input[key] = opened_with[key] = saved[key]
             # A form without the live-words fields keeps the saved values; an
             # empty topic means the default one.
             live_words = user_input.get(CONF_STT_MQTT_LIVE_WORDS)
@@ -376,6 +413,19 @@ class SonioxOptionsFlow(OptionsFlow):
                     DEFAULT_STT_LANGUAGE_IDENTIFICATION,
                 )
             user_input[CONF_STT_LANGUAGE_IDENTIFICATION] = bool(identification)
+            # The same for these three: the first is on the form only for a model
+            # that supports it.
+            for key in (
+                CONF_TTS_REDUCE_SILENCE,
+                CONF_ENDPOINT_SENSITIVITY,
+                CONF_STT_MQTT_SATELLITES,
+            ):
+                if key not in user_input and key in saved:
+                    user_input[key] = saved[key]
+            if CONF_ENDPOINT_SENSITIVITY in user_input:
+                user_input[CONF_ENDPOINT_SENSITIVITY] = ENDPOINT_SENSITIVITY.stored(
+                    user_input
+                )
             return self.async_create_entry(title="", data=user_input)
 
         opts: Mapping[str, Any] = self.config_entry.options
@@ -383,7 +433,7 @@ class SonioxOptionsFlow(OptionsFlow):
             # Show the form again with the values just entered.
             opts = {**opts, **user_input}
         voice_options: list[SelectOptionDict] = []
-        self._speed_model: CatalogModel | None = None
+        self._catalog_model: CatalogModel | None = None
 
         try:
             catalog = await async_fetch_catalog(
@@ -400,7 +450,7 @@ class SonioxOptionsFlow(OptionsFlow):
                 opts.get(CONF_TTS_MODEL, DEFAULT_TTS_MODEL)
             )
             if model is not None:
-                self._speed_model = model
+                self._catalog_model = model
                 voice_options = [
                     SelectOptionDict(value=voice.voice_id, label=voice.label)
                     for voice in (*model.voices, *model.custom_voices)
@@ -416,10 +466,13 @@ class SonioxOptionsFlow(OptionsFlow):
                 SelectOptionDict(value=fallback_voice, label=fallback_voice)
             )
 
+        schema = self._options_schema(opts, voice_options)
+        if self._opened_with is None:
+            self._opened_with = {
+                marker.schema: marker.default() for marker in schema.schema
+            }
         return self.async_show_form(
-            step_id="init",
-            data_schema=self._options_schema(opts, voice_options),
-            errors=errors,
+            step_id="init", data_schema=schema, errors=errors
         )
 
     def _options_schema(
@@ -504,28 +557,14 @@ class SonioxOptionsFlow(OptionsFlow):
                 default=opts.get(
                     CONF_MAX_ENDPOINT_DELAY_MS, DEFAULT_MAX_ENDPOINT_DELAY_MS
                 ),
-            ): NumberSelector(
-                NumberSelectorConfig(
-                    min=500,
-                    max=3000,
-                    step=100,
-                    mode=NumberSelectorMode.BOX,
-                )
-            ),
+            ): _number_box(MAX_ENDPOINT_DELAY),
             vol.Optional(
                 CONF_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL,
                 default=opts.get(
                     CONF_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL,
                     DEFAULT_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL,
                 ),
-            ): NumberSelector(
-                NumberSelectorConfig(
-                    min=0,
-                    max=3,
-                    step=1,
-                    mode=NumberSelectorMode.BOX,
-                )
-            ),
+            ): _number_box(ENDPOINT_LATENCY_LEVEL),
             vol.Optional(
                 CONF_STT_SONIOX_ENDS_TURN,
                 default=opts.get(
@@ -537,14 +576,7 @@ class SonioxOptionsFlow(OptionsFlow):
                 default=opts.get(
                     CONF_STT_MAX_COMMAND_SECONDS, DEFAULT_STT_MAX_COMMAND_SECONDS
                 ),
-            ): NumberSelector(
-                NumberSelectorConfig(
-                    min=5,
-                    max=60,
-                    step=1,
-                    mode=NumberSelectorMode.BOX,
-                )
-            ),
+            ): _number_box(MAX_COMMAND_SECONDS),
             vol.Optional(
                 CONF_STT_WAKE_WORD_GUARD,
                 default=opts.get(
@@ -563,6 +595,14 @@ class SonioxOptionsFlow(OptionsFlow):
                     CONF_STT_MQTT_LIVE_WORDS, DEFAULT_STT_MQTT_LIVE_WORDS
                 ),
             ): BooleanSelector(),
+            vol.Optional(
+                CONF_STT_MQTT_SATELLITES,
+                default=list(
+                    opts.get(CONF_STT_MQTT_SATELLITES, DEFAULT_STT_MQTT_SATELLITES)
+                ),
+            ): EntitySelector(
+                EntitySelectorConfig(domain="assist_satellite", multiple=True)
+            ),
             vol.Optional(
                 CONF_STT_MQTT_TOPIC,
                 default=opts.get(CONF_STT_MQTT_TOPIC, DEFAULT_STT_MQTT_TOPIC),
@@ -611,9 +651,9 @@ class SonioxOptionsFlow(OptionsFlow):
             ),
         }
 
-        # Expose the speed slider only for models that support speed adjustment;
-        # the model comes from the fresh fetch in async_step_init.
-        model = self._speed_model
+        # Expose the speed slider and the shorter pauses only for models that
+        # support them; the model comes from the fresh fetch in async_step_init.
+        model = self._catalog_model
         if model is not None and model.supports_speed_adjustment:
             schema_fields[vol.Optional(
                 CONF_TTS_SPEED,
@@ -626,5 +666,18 @@ class SonioxOptionsFlow(OptionsFlow):
                     mode=NumberSelectorMode.SLIDER,
                 )
             )
+        if model is not None and model.supports_silence_reduction:
+            schema_fields[vol.Optional(
+                CONF_TTS_REDUCE_SILENCE,
+                default=opts.get(
+                    CONF_TTS_REDUCE_SILENCE, DEFAULT_TTS_REDUCE_SILENCE
+                ),
+            )] = BooleanSelector()
+        schema_fields[vol.Optional(
+            CONF_ENDPOINT_SENSITIVITY,
+            default=opts.get(
+                CONF_ENDPOINT_SENSITIVITY, DEFAULT_ENDPOINT_SENSITIVITY
+            ),
+        )] = _number_box(ENDPOINT_SENSITIVITY)
 
         return vol.Schema(schema_fields)

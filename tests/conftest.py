@@ -16,6 +16,9 @@ pytest_plugins = "pytest_homeassistant_custom_component"
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
+# The key that the fake websocket server accepts (``mock_soniox_ws.api_key``).
+API_KEY = "test-api-key"
+
 _CATALOG_PAYLOADS = (
     ("tts_models_url", "models_payload.json"),
     ("voices_url", "voices_payload.json"),
@@ -31,14 +34,21 @@ def mock_catalog(aioclient_mock):
     test that loads an entry needs all three mocked. Tests call the function
     when they want the healthy catalog, which also lets a test start with
     failing endpoints and register the healthy ones after ``clear_requests()``.
+    ``models`` names another fixture, or is the payload itself, for the TTS
+    models.
     """
     endpoints = endpoints_for_region(REGION_US)
 
-    def register():
+    def register(models="models_payload.json"):
         for attr, fixture in _CATALOG_PAYLOADS:
+            payload = models if attr == "tts_models_url" else fixture
             aioclient_mock.get(
                 getattr(endpoints, attr),
-                text=(FIXTURES / fixture).read_text(encoding="utf-8"),
+                text=(
+                    (FIXTURES / payload).read_text(encoding="utf-8")
+                    if isinstance(payload, str)
+                    else json.dumps(payload)
+                ),
                 headers={"Content-Type": "application/json"},
             )
         return endpoints
@@ -60,7 +70,8 @@ class _FakeSonioxWebsocket:
     script becomes a fake TEXT ``WSMessage`` carrying its JSON; a callable is
     evaluated lazily against this fake (so a frame can be built from an
     outgoing message); any other item is yielded unchanged so tests can push
-    CLOSED/ERROR-style fakes.
+    CLOSED/ERROR-style fakes. ``.refusal`` is the error frame of a connection
+    that Soniox refuses: it comes instead of the script.
     """
 
     def __init__(self, incoming, connect_gate=None):
@@ -73,6 +84,7 @@ class _FakeSonioxWebsocket:
         self.connect_gate = connect_gate
         # Set when the pool explicitly closes the conn (borrowed teardown).
         self.closed = False
+        self.refusal = None
         self._it = None
 
     async def __aenter__(self):
@@ -103,6 +115,15 @@ class _FakeSonioxWebsocket:
     async def __anext__(self):
         if self._it is None:
             self._it = iter(self.incoming)
+        if self.refusal is not None:
+            # Soniox checks a connection at its first message, or about a
+            # second after it opened if that comes first. Then it closes it.
+            for _ in range(100):
+                if self.sent:
+                    break
+                await asyncio.sleep(0.01)
+            self._it = iter([self.refusal])
+            self.refusal = None
         while True:
             try:
                 item = next(self._it)
@@ -157,6 +178,47 @@ class _FakeWSConnect:
         return False
 
 
+def _refusal(authorization: str | None, api_key: str) -> dict | None:
+    """The error frame for a connection with this header, or None if it is right.
+
+    The texts are those of Soniox's reference, for the rules that hold from
+    15 January 2027 (https://docs.soniox.com/authentication/websocket-authentication).
+    """
+    if authorization == f"Bearer {api_key}":
+        return None
+    if authorization is None:
+        return {
+            "error_code": 401,
+            "error_type": "unauthenticated",
+            "error_message": (
+                "Missing API key. Send it with the connection: the Authorization "
+                'header "Bearer <api_key>", or soniox-api-key and the key in the '
+                "WebSocket protocols list."
+            ),
+        }
+    if not authorization.startswith("Bearer "):
+        return {
+            "error_code": 400,
+            "error_type": "invalid_request",
+            "error_message": 'Authorization header must be "Bearer <api_key>".',
+        }
+    return {
+        "error_code": 401,
+        "error_type": "unauthenticated",
+        "error_message": "Incorrect API key provided.",
+    }
+
+
+def _holds_a_key(message, api_key: str) -> bool:
+    """Whether a sent message names an API key."""
+    text = (
+        message.decode("utf-8", "replace")
+        if isinstance(message, bytes)
+        else json.dumps(message)
+    )
+    return "api_key" in text or api_key in text
+
+
 @pytest.fixture
 def mock_soniox_ws(monkeypatch) -> object:
     """Monkeypatch ``aiohttp.ClientSession.ws_connect`` with a fake Soniox websocket.
@@ -166,12 +228,28 @@ def mock_soniox_ws(monkeypatch) -> object:
     uses the most recently registered script (or an empty one) and records
     ``url``/``kwargs`` on the connection. Inspect per-test results through
     ``factory.connections``.
+
+    The fake looks at the API key as Soniox does from 15 January 2027: a
+    connection whose ``Authorization`` header does not carry
+    ``factory.api_key`` is refused. A test also fails when a connection came
+    without the header, or when a message holds the key: ``factory.mistakes()``
+    lists those.
+
+    A connection to anything else than Soniox is a real one, such as that of a
+    browser to Home Assistant (``hass_ws_client``).
     """
 
+    real_ws_connect = aiohttp.ClientSession.ws_connect
     registered: list[_FakeSonioxWebsocket] = []
+    connected: list[_FakeSonioxWebsocket] = []
     by_url: dict[str, _FakeSonioxWebsocket] = {}
 
     class _ScriptFactory:
+        api_key = API_KEY
+
+        def __init__(self) -> None:
+            self.without_header: list[str] = []
+
         @property
         def connections(self) -> list[_FakeSonioxWebsocket]:
             return registered
@@ -188,13 +266,35 @@ def mock_soniox_ws(monkeypatch) -> object:
                 by_url[url] = ws
             return ws
 
-    def fake_ws_connect(self, url, **kwargs) -> _FakeWSConnect:
+        def mistakes(self) -> list[str]:
+            """What was wrong in how the connections so far sent the key."""
+            return [
+                *self.without_header,
+                *(
+                    f"the API key is in a message to {ws.url}"
+                    for ws in connected
+                    if any(_holds_a_key(message, self.api_key) for message in ws.sent)
+                ),
+            ]
+
+    factory = _ScriptFactory()
+
+    def fake_ws_connect(self, url, **kwargs):
+        if "soniox.com" not in str(url):
+            return real_ws_connect(self, url, **kwargs)
         ws = by_url.get(url)
         if ws is None:
             ws = registered[-1] if registered else _FakeSonioxWebsocket([])
         ws.url = url
         ws.kwargs = kwargs
+        authorization = (kwargs.get("headers") or {}).get("Authorization")
+        if authorization is None:
+            factory.without_header.append(f"no Authorization header on {url}")
+        ws.refusal = _refusal(authorization, factory.api_key)
+        if ws not in connected:
+            connected.append(ws)
         return _FakeWSConnect(ws)
 
     monkeypatch.setattr(aiohttp.ClientSession, "ws_connect", fake_ws_connect)
-    return _ScriptFactory()
+    yield factory
+    assert factory.mistakes() == []

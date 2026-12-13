@@ -51,28 +51,77 @@
           "stt_wake_word_guard": "Keep listening after a wake-word leftover",
           "stt_home_context": "Send home names to Soniox (exposed entities, aliases, areas and floors)",
           "stt_mqtt_live_words": "Publish live words over MQTT",
+          "stt_mqtt_satellites": "Live words only from these voice devices",
           "stt_mqtt_topic": "MQTT topic for the live words",
           "tts_model": "TTS model",
           "tts_voice": "Default TTS voice",
           "tts_language": "Default TTS language",
           "tts_audio_format": "TTS audio format",
           "tts_sample_rate": "TTS sample rate (Hz, used for PCM/WAV)",
-          "tts_speed": "Default speaking speed"
+          "tts_speed": "Default speaking speed",
+          "tts_reduce_silence": "Shorter pauses between the words",
+          "endpoint_sensitivity": "STT end-of-speech sensitivity (-1 to 1; higher ends the turn sooner)"
         },
         "data_description": {
           "stt_extra_languages": "Languages Soniox should also expect. They are added after your assist pipeline's language, so the pipeline language keeps priority.",
           "stt_language_identification": "Let Soniox detect the spoken language. Extra language hints still apply as a prior when this is on.",
           "stt_soniox_ends_turn": "Soniox endpoint detection alone decides when you have finished speaking, so a pause mid-sentence no longer cuts you off. Needs Home Assistant 2026.5 or newer and applies to the realtime Speech-to-Text entity. Turn off to let Home Assistant's silence detection end the turn as well, as before.",
           "stt_max_command_seconds": "While Soniox ends the turn, the turn ends with what was heard after this much audio, even when Soniox has not detected the end of speech.",
-          "stt_wake_word_guard": "While Soniox ends the turn: when the first thing Soniox hears is one short word that ends within 1.5 seconds, often the tail of the wake word, a pause after it does not end the turn. If nothing more is said within the STT endpoint max delay, the turn ends with that word.",
+          "stt_wake_word_guard": "While Soniox ends the turn: when the first thing Soniox hears is one short word that ends within 1.5 seconds, often the tail of the wake word, a pause after it does not end the turn. If nothing more is said within the STT endpoint max delay, the turn ends with that word. One word that answers a question of the assistant ends the turn at once.",
           "stt_mqtt_live_words": "While the realtime Speech-to-Text entity listens, publish the words Soniox hears so far through Home Assistant's MQTT integration, so a display can show them as they are spoken: a start, the current text at most every 100 ms and an end with the final text, as JSON. Text only, never audio; QoS 0, not retained. Nothing is published while MQTT is not set up. Any client allowed to subscribe to the topic can read the words.",
-          "stt_mqtt_topic": "The topic of those messages, without the wildcards + and #. Empty means soniox/live."
+          "stt_mqtt_satellites": "Publish only what is spoken to the Assist satellites chosen here. For every other satellite, browser or phone nothing goes out at all, not even that somebody speaks, and neither does it when Home Assistant does not show where a command comes from. Leave it empty to publish the words of everybody who uses this entity.",
+          "stt_mqtt_topic": "The topic of those messages, without the wildcards + and #. Empty means soniox/live.",
+          "tts_reduce_silence": "Soniox leaves less silence between the words. The words themselves keep their speed.",
+          "endpoint_sensitivity": "How easily Soniox takes a pause for the end of what you say. Below 0 it waits longer before it decides; Soniox advises against that while the latency adjustment level is above 0."
         }
       }
     },
     "error": {
       "cannot_connect": "Could not refresh the Soniox voice catalog.",
       "invalid_topic": "Enter an MQTT topic without the wildcards + and #, that does not start with $."
+    }
+  },
+  "entity": {
+    "number": {
+      "tts_speed": {
+        "name": "Speaking speed"
+      },
+      "max_endpoint_delay_ms": {
+        "name": "Longest wait after speech"
+      },
+      "endpoint_latency_adjustment_level": {
+        "name": "Faster end of speech"
+      },
+      "endpoint_sensitivity": {
+        "name": "End-of-speech sensitivity"
+      },
+      "stt_max_command_seconds": {
+        "name": "Maximum command length"
+      }
+    },
+    "select": {
+      "tts_voice": {
+        "name": "Voice",
+        "state_attributes": {
+          "voices": {
+            "name": "Voices"
+          }
+        }
+      }
+    },
+    "switch": {
+      "tts_reduce_silence": {
+        "name": "Shorter pauses"
+      },
+      "stt_language_identification": {
+        "name": "Identify the spoken language"
+      },
+      "stt_wake_word_guard": {
+        "name": "Keep listening after a wake-word leftover"
+      },
+      "stt_mqtt_live_words": {
+        "name": "Live words"
+      }
     }
   }
 }

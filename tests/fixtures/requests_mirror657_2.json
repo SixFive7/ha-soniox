@@ -1,0 +1,50 @@
+{
+  "saved options": {
+    "realtime speech-to-text": [
+      "{\"api_key\": \"test-api-key\", \"model\": \"stt-rt-v6\", \"audio_format\": \"pcm_s16le\", \"sample_rate\": 16000, \"num_channels\": 1, \"enable_endpoint_detection\": true, \"max_endpoint_delay_ms\": 1500, \"endpoint_latency_adjustment_level\": 2, \"language_hints\": [\"nl\", \"en\"], \"enable_language_identification\": true, \"context\": {\"terms\": [\"Kitchen\", \"Ceiling\"]}}",
+      "<3200 bytes of audio>",
+      "\"\""
+    ],
+    "warm connection": [
+      "{\"api_key\": \"test-api-key\", \"model\": \"tts-rt-v2\", \"language\": \"nl\", \"voice\": \"Arthur\", \"audio_format\": \"wav\", \"sample_rate\": 48000, \"stream_id\": \"stream-1\"}"
+    ],
+    "async speech-to-text": [
+      "{\"model\": \"stt-async-v6\", \"file_id\": \"file-1\", \"client_reference_id\": \"home-assistant\", \"language_hints\": [\"nl\", \"en\"], \"enable_language_identification\": true}"
+    ],
+    "text-to-speech, voice from the options": [
+      "{\"api_key\": \"test-api-key\", \"model\": \"tts-rt-v2\", \"language\": \"nl\", \"voice\": \"Arthur\", \"audio_format\": \"flac\", \"sample_rate\": 48000, \"speed\": 1.0, \"stream_id\": \"stream-1\"}",
+      "{\"text\": \"Hallo.\", \"text_end\": false, \"stream_id\": \"stream-1\"}",
+      "{\"text\": \"\", \"text_end\": true, \"stream_id\": \"stream-1\"}"
+    ],
+    "text-to-speech, voice from the request": [
+      "{\"api_key\": \"test-api-key\", \"model\": \"tts-rt-v2\", \"language\": \"nl\", \"voice\": \"Nina\", \"audio_format\": \"mp3\", \"sample_rate\": 48000, \"speed\": 1.0, \"stream_id\": \"stream-1\"}",
+      "{\"text\": \"Hallo.\", \"text_end\": false, \"stream_id\": \"stream-1\"}",
+      "{\"text\": \"\", \"text_end\": true, \"stream_id\": \"stream-1\"}"
+    ],
+    "default options": "{\"voice\": \"Arthur\", \"speed\": 1.0}"
+  },
+  "no options": {
+    "realtime speech-to-text": [
+      "{\"api_key\": \"test-api-key\", \"model\": \"stt-rt-v6\", \"audio_format\": \"pcm_s16le\", \"sample_rate\": 16000, \"num_channels\": 1, \"enable_endpoint_detection\": true, \"max_endpoint_delay_ms\": 2000, \"endpoint_latency_adjustment_level\": 0, \"language_hints\": [\"nl\"]}",
+      "<3200 bytes of audio>",
+      "\"\""
+    ],
+    "warm connection": [
+      "{\"api_key\": \"test-api-key\", \"model\": \"tts-rt-v2\", \"language\": \"en\", \"voice\": \"Maya\", \"audio_format\": \"mp3\", \"sample_rate\": 24000, \"stream_id\": \"stream-1\"}"
+    ],
+    "async speech-to-text": [
+      "{\"model\": \"stt-async-v6\", \"file_id\": \"file-1\", \"client_reference_id\": \"home-assistant\", \"language_hints\": [\"nl\"]}"
+    ],
+    "text-to-speech, voice from the options": [
+      "{\"api_key\": \"test-api-key\", \"model\": \"tts-rt-v2\", \"language\": \"nl\", \"voice\": \"Maya\", \"audio_format\": \"flac\", \"sample_rate\": 24000, \"speed\": 1.0, \"stream_id\": \"stream-1\"}",
+      "{\"text\": \"Hallo.\", \"text_end\": false, \"stream_id\": \"stream-1\"}",
+      "{\"text\": \"\", \"text_end\": true, \"stream_id\": \"stream-1\"}"
+    ],
+    "text-to-speech, voice from the request": [
+      "{\"api_key\": \"test-api-key\", \"model\": \"tts-rt-v2\", \"language\": \"nl\", \"voice\": \"Nina\", \"audio_format\": \"mp3\", \"sample_rate\": 24000, \"speed\": 1.0, \"stream_id\": \"stream-1\"}",
+      "{\"text\": \"Hallo.\", \"text_end\": false, \"stream_id\": \"stream-1\"}",
+      "{\"text\": \"\", \"text_end\": true, \"stream_id\": \"stream-1\"}"
+    ],
+    "default options": "{\"voice\": \"Maya\", \"speed\": 1.0}"
+  }
+}

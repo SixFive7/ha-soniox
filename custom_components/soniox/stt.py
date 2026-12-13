@@ -8,9 +8,9 @@ import json
 import logging
 import time
 import wave
-from collections.abc import AsyncIterable
+from collections.abc import AsyncIterable, Collection, Mapping
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import aiohttp
 
@@ -38,45 +38,45 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import floor_registry as fr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import SonioxConfigEntry
 from .catalog import stt_languages_for_model
 from .const import (
     CONF_API_KEY,
-    CONF_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL,
-    CONF_MAX_ENDPOINT_DELAY_MS,
-    CONF_REGION,
     CONF_STT_ASYNC_MODEL,
     CONF_STT_EXTRA_LANGUAGES,
     CONF_STT_HOME_CONTEXT,
     CONF_STT_LANGUAGE_IDENTIFICATION,
-    CONF_STT_MAX_COMMAND_SECONDS,
     CONF_STT_MODEL,
     CONF_STT_MQTT_LIVE_WORDS,
+    CONF_STT_MQTT_SATELLITES,
     CONF_STT_MQTT_TOPIC,
     CONF_STT_SONIOX_ENDS_TURN,
     CONF_STT_WAKE_WORD_GUARD,
-    DEFAULT_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL,
-    DEFAULT_MAX_ENDPOINT_DELAY_MS,
-    DEFAULT_REGION,
     DEFAULT_STT_ASYNC_MODEL,
     DEFAULT_STT_EXTRA_LANGUAGES,
     DEFAULT_STT_HOME_CONTEXT,
     DEFAULT_STT_LANGUAGE_IDENTIFICATION,
-    DEFAULT_STT_MAX_COMMAND_SECONDS,
     DEFAULT_STT_MODEL,
     DEFAULT_STT_MQTT_LIVE_WORDS,
+    DEFAULT_STT_MQTT_SATELLITES,
     DEFAULT_STT_MQTT_TOPIC,
     DEFAULT_STT_SONIOX_ENDS_TURN,
     DEFAULT_STT_WAKE_WORD_GUARD,
     DOMAIN,
-    REGION_LABELS,
     is_async_stt_model,
     tts_unique_id,
 )
+from .entity import soniox_device_info
 from .live_words import LiveWords, mqtt_is_set_up
+from .options import (
+    ENDPOINT_LATENCY_LEVEL,
+    ENDPOINT_SENSITIVITY,
+    MAX_COMMAND_SECONDS,
+    MAX_ENDPOINT_DELAY,
+)
+from .origin import UnknownOrigin, answers_a_question, speaking_satellite
 
 if TYPE_CHECKING:
     # Home Assistant 2026.5+; older versions never read audio_processing.
@@ -107,7 +107,8 @@ _CONTROL_TOKENS = frozenset({"<end>", "<fin>"})
 # ("Ja.") and, when the user pauses, sends an endpoint. An endpoint whose whole
 # transcript is one word of at most _GUARD_MAX_WORD_CHARS letters or digits,
 # ending within the first _GUARD_WINDOW_MS of audio, does not end the turn.
-# Both limits are estimates, to be tuned against real satellites.
+# Both limits are estimates, to be tuned against real satellites. Nobody says the
+# wake word before the answer to a question, so there one word ends the turn.
 _GUARD_WINDOW_MS = 1500
 _GUARD_MAX_WORD_CHARS = 4
 
@@ -124,6 +125,8 @@ class _TurnLimits:
     # How long to wait for more speech after an ignored endpoint before the
     # turn ends with the one word heard; None when the guard is off.
     guard_grace_ms: float | None
+    # Whether the user answers a question, so that one word is the whole answer.
+    answers_question: bool
 
 
 def _spoken_words(text: str) -> list[str]:
@@ -256,32 +259,32 @@ class SonioxSTTEntity(SpeechToTextEntity):
     ) -> None:
         self._entry = entry
         self._mode = mode
+        # Why the origin of a turn could not be told, so each is logged once.
+        self._unknown_origins: set[str] = set()
         if mode == "async":
             self._attr_name = "Speech-to-Text (Async)"
             self._attr_unique_id = f"{entry.entry_id}-stt-async"
         else:
             self._attr_name = "Speech-to-Text"
             self._attr_unique_id = f"{entry.entry_id}-stt"
-        region = entry.data.get(CONF_REGION, DEFAULT_REGION)
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.entry_id)},
-            name=f"Soniox ({REGION_LABELS.get(region, REGION_LABELS[DEFAULT_REGION])})",
-            manufacturer="Soniox",
-            model="Speech AI",
-            entry_type=DeviceEntryType.SERVICE,
-        )
+        self._attr_device_info = soniox_device_info(entry)
 
     @property
     def supported_languages(self) -> list[str]:
         return [
             language.code
             for language in stt_languages_for_model(
-                self._entry.runtime_data.stt_languages, self._selected_model()
+                self._entry.runtime_data.stt_languages,
+                self._selected_model(self._entry.options),
             )
         ]
 
     def _apply_language_options(
-        self, request: dict[str, object], model: str, language: str
+        self,
+        request: dict[str, object],
+        model: str,
+        language: str,
+        options: Mapping[str, Any],
     ) -> None:
         """Send the pipeline language first, then the saved extra hints.
 
@@ -297,14 +300,14 @@ class SonioxSTTEntity(SpeechToTextEntity):
             )
         }
         hints = [language]
-        for extra in self._entry.options.get(
+        for extra in options.get(
             CONF_STT_EXTRA_LANGUAGES, DEFAULT_STT_EXTRA_LANGUAGES
         ):
             if extra not in allowed or extra in hints:
                 continue
             hints.append(extra)
         request["language_hints"] = hints
-        if self._entry.options.get(
+        if options.get(
             CONF_STT_LANGUAGE_IDENTIFICATION,
             DEFAULT_STT_LANGUAGE_IDENTIFICATION,
         ):
@@ -346,11 +349,11 @@ class SonioxSTTEntity(SpeechToTextEntity):
         Older versions never read this property and keep their VAD.
         """
         processing = super().audio_processing
-        if self._soniox_ends_turn():
+        if self._soniox_ends_turn(self._entry.options):
             return replace(processing, requires_external_vad=False)
         return processing
 
-    def _soniox_ends_turn(self) -> bool:
+    def _soniox_ends_turn(self, options: Mapping[str, Any]) -> bool:
         """Return True when Soniox endpoint detection alone ends the turn.
 
         Only a realtime session detects endpoints. The async API reads the
@@ -358,43 +361,39 @@ class SonioxSTTEntity(SpeechToTextEntity):
         """
         return (
             self._mode == "realtime"
-            and not is_async_stt_model(self._selected_model())
+            and not is_async_stt_model(self._selected_model(options))
             and bool(
-                self._entry.options.get(
-                    CONF_STT_SONIOX_ENDS_TURN, DEFAULT_STT_SONIOX_ENDS_TURN
-                )
+                options.get(CONF_STT_SONIOX_ENDS_TURN, DEFAULT_STT_SONIOX_ENDS_TURN)
             )
         )
 
-    def _turn_limits(self, metadata: SpeechMetadata) -> _TurnLimits | None:
+    def _turn_limits(
+        self, metadata: SpeechMetadata, options: Mapping[str, Any]
+    ) -> _TurnLimits | None:
         """Return the cap and guard for a turn Soniox ends, else None."""
-        if not self._soniox_ends_turn():
+        if not self._soniox_ends_turn(options):
             return None
-        options = self._entry.options
         guard_grace_ms: float | None = None
         if options.get(CONF_STT_WAKE_WORD_GUARD, DEFAULT_STT_WAKE_WORD_GUARD):
             # After an ignored endpoint, wait as long for more speech as the
             # user lets Soniox wait before it declares an endpoint.
-            guard_grace_ms = float(
-                options.get(CONF_MAX_ENDPOINT_DELAY_MS, DEFAULT_MAX_ENDPOINT_DELAY_MS)
-            )
+            guard_grace_ms = float(MAX_ENDPOINT_DELAY.limited(options))
         return _TurnLimits(
             bytes_per_second=int(metadata.sample_rate)
             * int(metadata.channel)
             * max(int(metadata.bit_rate) // 8, 1),
-            max_command_ms=1000
-            * float(
-                options.get(
-                    CONF_STT_MAX_COMMAND_SECONDS, DEFAULT_STT_MAX_COMMAND_SECONDS
-                )
-            ),
+            max_command_ms=1000 * float(MAX_COMMAND_SECONDS.limited(options)),
             guard_grace_ms=guard_grace_ms,
+            answers_question=guard_grace_ms is not None and self._answers_question(),
         )
 
     async def async_process_audio_stream(
         self, metadata: SpeechMetadata, stream: AsyncIterable[bytes]
     ) -> SpeechResult:
         """Dispatch to the realtime WebSocket or the async file API."""
+        # A changed setting counts from the next turn on. Home Assistant puts a
+        # new mapping in the entry at each change, so this one stays as it is.
+        options = self._entry.options
         # Issue #8: STT start is a strong signal a TTS reply is coming, so the
         # TTS websocket is opened speculatively and the response stream reuses
         # it. Issue #17 narrows that to a pipeline that replies through this
@@ -406,69 +405,65 @@ class SonioxSTTEntity(SpeechToTextEntity):
                 self._entry.runtime_data.tts_pool.async_warm()
         except Exception as err:  # noqa: BLE001 — warming must not break STT
             _LOGGER.debug("Soniox TTS warm-up could not be started: %s", err)
-        model = self._selected_model()
+        model = self._selected_model(options)
         if self._mode == "async" or is_async_stt_model(model):
-            return await self._process_async(metadata, stream, model)
-        return await self._process_realtime(metadata, stream, model)
+            return await self._process_async(metadata, stream, model, options)
+        return await self._process_realtime(metadata, stream, model, options)
 
-    def _selected_model(self) -> str:
+    def _selected_model(self, options: Mapping[str, Any]) -> str:
         if self._mode == "async":
-            return self._entry.options.get(
-                CONF_STT_ASYNC_MODEL, DEFAULT_STT_ASYNC_MODEL
-            )
-        return self._entry.options.get(CONF_STT_MODEL, DEFAULT_STT_MODEL)
+            return options.get(CONF_STT_ASYNC_MODEL, DEFAULT_STT_ASYNC_MODEL)
+        return options.get(CONF_STT_MODEL, DEFAULT_STT_MODEL)
 
     async def _process_realtime(
         self,
         metadata: SpeechMetadata,
         stream: AsyncIterable[bytes],
         model: str,
+        options: Mapping[str, Any],
     ) -> SpeechResult:
         """Open a Soniox realtime session, push audio, collect the transcript."""
         api_key: str = self._entry.data[CONF_API_KEY]
         language = (metadata.language or "en").split("-", 1)[0].lower()
 
         config_msg = {
-            "api_key": api_key,
             "model": model,
             "audio_format": _AUDIO_FORMAT,
             "sample_rate": int(metadata.sample_rate),
             "num_channels": int(metadata.channel),
             "enable_endpoint_detection": True,
-            "max_endpoint_delay_ms": int(
-                self._entry.options.get(
-                    CONF_MAX_ENDPOINT_DELAY_MS, DEFAULT_MAX_ENDPOINT_DELAY_MS
-                )
-            ),
-            "endpoint_latency_adjustment_level": int(
-                self._entry.options.get(
-                    CONF_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL,
-                    DEFAULT_ENDPOINT_LATENCY_ADJUSTMENT_LEVEL,
-                )
+            "max_endpoint_delay_ms": MAX_ENDPOINT_DELAY.limited(options),
+            "endpoint_latency_adjustment_level": ENDPOINT_LATENCY_LEVEL.limited(
+                options
             ),
         }
-        self._apply_language_options(config_msg, model, language)
-        if self._entry.options.get(
-            CONF_STT_HOME_CONTEXT, DEFAULT_STT_HOME_CONTEXT
-        ):
+        # 0 is what Soniox does by itself, so it is not sent.
+        if sensitivity := ENDPOINT_SENSITIVITY.limited(options):
+            config_msg["endpoint_sensitivity"] = sensitivity
+        self._apply_language_options(config_msg, model, language, options)
+        if options.get(CONF_STT_HOME_CONTEXT, DEFAULT_STT_HOME_CONTEXT):
             terms = _home_context_terms(self.hass)
             if terms:
                 config_msg["context"] = {"terms": terms}
 
         session = async_get_clientsession(self.hass)
-        live = self._start_live_words(metadata)
+        live = self._start_live_words(metadata, options)
         # Why the session ended when it ends before _run_session closes the
         # live words with its own reason (that first close wins).
         live_end_reason = "error"
         try:
+            # The key goes with the connection: from 15 January 2027 Soniox
+            # refuses a connection that only names it in the first message
+            # (https://docs.soniox.com/authentication/websocket-authentication).
             async with session.ws_connect(
                 self._entry.runtime_data.endpoints.stt_websocket_url,
+                headers={"Authorization": f"Bearer {api_key}"},
                 heartbeat=30,
                 max_msg_size=0,
             ) as ws:
                 await ws.send_json(config_msg)
                 text = await self._run_session(
-                    ws, stream, self._turn_limits(metadata), live
+                    ws, stream, self._turn_limits(metadata, options), live
                 )
         except aiohttp.ClientError as err:
             live_end_reason = "connection failed"
@@ -489,18 +484,25 @@ class SonioxSTTEntity(SpeechToTextEntity):
             return SpeechResult("", SpeechResultState.ERROR)
         return SpeechResult(text, SpeechResultState.SUCCESS)
 
-    def _start_live_words(self, metadata: SpeechMetadata) -> LiveWords | None:
+    def _start_live_words(
+        self, metadata: SpeechMetadata, options: Mapping[str, Any]
+    ) -> LiveWords | None:
         """Start publishing the session's words, when the user opted in.
 
-        Skipped silently without a set-up MQTT integration; a failure here
-        must never fail the voice turn.
+        Skipped silently without a set-up MQTT integration, and for a turn that
+        does not come from the chosen voice devices; a failure here must never
+        fail the voice turn.
         """
-        options = self._entry.options
         if not options.get(CONF_STT_MQTT_LIVE_WORDS, DEFAULT_STT_MQTT_LIVE_WORDS):
             return None
         if not mqtt_is_set_up(self.hass):
             return None
         try:
+            satellites = options.get(
+                CONF_STT_MQTT_SATELLITES, DEFAULT_STT_MQTT_SATELLITES
+            )
+            if satellites and not self._comes_from(satellites):
+                return None
             return LiveWords(
                 self.hass,
                 self._entry,
@@ -511,6 +513,36 @@ class SonioxSTTEntity(SpeechToTextEntity):
         except Exception as err:  # noqa: BLE001 — the words must never break STT
             _LOGGER.debug("Soniox live words could not be started: %s", err)
             return None
+
+    def _comes_from(self, satellites: Collection[str]) -> bool:
+        """Return True when this turn surely comes from one of the satellites."""
+        try:
+            return speaking_satellite(self.hass, satellites) in satellites
+        except UnknownOrigin as err:
+            self._warn_once(
+                "Soniox live words are not published: Home Assistant does not "
+                "show whether a command comes from a chosen voice device: %s",
+                str(err),
+            )
+            return False
+
+    def _answers_question(self) -> bool:
+        """Return True when this turn surely answers a question of the assistant."""
+        try:
+            return answers_a_question(self.hass)
+        except UnknownOrigin as err:
+            self._warn_once(
+                "Soniox STT waits for more speech after a one-word answer too: Home "
+                "Assistant does not show whether a command answers a question: %s",
+                str(err),
+            )
+            return False
+
+    def _warn_once(self, message: str, reason: str) -> None:
+        """Log why the origin of a turn cannot be told, each reason once."""
+        if reason not in self._unknown_origins:
+            self._unknown_origins.add(reason)
+            _LOGGER.warning(message, reason)
 
     async def _run_session(
         self,
@@ -523,7 +555,8 @@ class SonioxSTTEntity(SpeechToTextEntity):
 
         With `limits`, Home Assistant runs no VAD for this turn, so the session
         ends the audio itself at the maximum command length and, when the guard
-        is on, keeps listening past an endpoint after a wake-word leftover.
+        is on, keeps listening past an endpoint before any word or after a
+        wake-word leftover.
         With `live`, the text heard so far is published after each response.
         """
         final_tokens: list[str] = []
@@ -535,6 +568,7 @@ class SonioxSTTEntity(SpeechToTextEntity):
         speech_end_ms: float | None = None
         ended_on_endpoint = False
         guard_grace_ms = limits.guard_grace_ms if limits is not None else None
+        answers_question = limits is not None and limits.answers_question
         audio_ms = 0.0
         # Set while one word heard before an ignored endpoint waits for more.
         hold_until_ms: float | None = None
@@ -573,7 +607,7 @@ class SonioxSTTEntity(SpeechToTextEntity):
                 # Nothing to return yet: wait for speech or the cap.
                 _LOGGER.debug("Soniox STT endpoint before any word ignored")
                 return True
-            if not _is_wake_word_leftover(text, speech_end_ms):
+            if answers_question or not _is_wake_word_leftover(text, speech_end_ms):
                 return False
             if hold_until_ms is None:
                 # The word may be the whole reply ("Ja"), so it ends the turn
@@ -721,6 +755,7 @@ class SonioxSTTEntity(SpeechToTextEntity):
         metadata: SpeechMetadata,
         stream: AsyncIterable[bytes],
         model: str,
+        options: Mapping[str, Any],
     ) -> SpeechResult:
         """Buffer the utterance, upload it, and poll the async model for a transcript."""
         pcm = bytearray()
@@ -747,7 +782,7 @@ class SonioxSTTEntity(SpeechToTextEntity):
         try:
             file_id = await self._upload_file(session, headers, wav_bytes)
             transcription_id = await self._create_transcription(
-                session, headers, model, file_id, language
+                session, headers, model, file_id, language, options
             )
             if not await self._wait_for_transcription(
                 session, headers, transcription_id
@@ -803,13 +838,14 @@ class SonioxSTTEntity(SpeechToTextEntity):
         model: str,
         file_id: str,
         language: str,
+        options: Mapping[str, Any],
     ) -> str:
         body: dict[str, object] = {
             "model": model,
             "file_id": file_id,
             "client_reference_id": "home-assistant",
         }
-        self._apply_language_options(body, model, language)
+        self._apply_language_options(body, model, language, options)
         async with session.post(
             self._entry.runtime_data.endpoints.stt_transcriptions_url,
             json=body,

@@ -1,5 +1,84 @@
 # Changelog
 
+## 0.3.1-mirror657.3 (2026-12-13)
+
+> Fork release of [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox),
+> branch `mirror657`, on top of `0.3.1-mirror657.2`.
+
+### Added
+
+- Ten settings are now also entities on the integration's device, in the
+  category "configuration". The **Configure** screen is for administrators
+  only; an entity can be read and set by every user who may control entities,
+  from a panel on the wall for example, and by an automation.
+  - Speech output: *Voice* (select), *Speaking speed* (number, within the
+    range of the model) and *Shorter pauses* (switch).
+  - Speech input: *Longest wait after speech*, *Faster end of speech*,
+    *End-of-speech sensitivity* and *Maximum command length* (numbers),
+    *Identify the spoken language*, *Keep listening after a wake-word
+    leftover* and *Live words* (switches).
+  - The options of the config entry stay the only place where a setting is
+    kept, so the screen and the entities always show the same values.
+  - The state of *Voice* is the voice's id. Its attribute `voices` gives the
+    name, gender, accent, character, description and a ready label for each
+    id. A saved voice that Soniox no longer lists stays the state, marked
+    `"available": false`.
+  - *Speaking speed* and *Shorter pauses* are unavailable while the chosen
+    model does not support them.
+  - The names are in English and Dutch.
+- `stt_mqtt_satellites`, *Live words only from these voice devices* (empty by
+  default). With one or more Assist satellites chosen, only what is spoken to
+  them is published. For another satellite, a browser or a phone nothing goes
+  out at all, not even a `start` or an `end`. Empty means everybody, as before.
+  - Home Assistant does not tell a speech-to-text entity who speaks. The
+    integration finds it in inner parts of Home Assistant: the conversation of
+    the running task and the events of the last pipeline runs. When a release
+    changes those, nothing is published, the log says why, once, and the
+    command goes on as always.
+  - A chosen satellite stays chosen when its entity id changes.
+- `tts_reduce_silence` (off by default): Soniox's `reduce_silence`, shorter
+  pauses between the words. It is sent only when Soniox's list of models says
+  that the chosen model supports it, because Soniox refuses the request
+  otherwise. A single text-to-speech request can ask for it with the option
+  `reduce_silence`.
+- `endpoint_sensitivity` (-1 to 1, default 0): how easily Soniox takes a pause
+  for the end of speech. 0 is Soniox's own default and is not sent.
+
+### Changed
+
+- The API key goes with the WebSocket connection, in its `Authorization`
+  header, and no longer in the first message. From **15 January 2027** Soniox
+  [refuses a connection that sends the key the old way](https://docs.soniox.com/authentication/migrate-websocket-authentication)
+  with error 401. From that day on `0.3.1-mirror657.2` and older neither hear
+  nor speak.
+- When Soniox refuses a connection for speech output, because of the key or
+  because too many connections are open, the reply fails with Soniox's reason.
+  Before, the log could only say that the connection was closed.
+- One word that answers a question of the assistant, such as "Ja." or "No.",
+  ends the turn at once; *Keep listening after a wake-word leftover* no longer
+  waits for more after it. The turn counts as an answer when the assistant's
+  last words in that conversation end in a question mark, the rule by which Home
+  Assistant opens the microphone again without a wake word.
+- A changed setting no longer reloads the integration; it counts from the next
+  request on. Before, every change took the speech entities away for a moment
+  and cut off a reply that was being spoken. A voice turn or a reply that is
+  running keeps the values it started with. Only another model still takes a
+  reload, and a voice that Soniox added since the integration was loaded.
+- The **Configure** screen no longer undoes a change that was made elsewhere
+  while it was open: a field that was left alone keeps the newest value.
+- An endpoint delay, latency level or maximum command length that was stored
+  outside its range, by hand, counts as the nearest value inside it.
+- An update changes no stored option, and with the same options Soniox gets
+  the same requests as from `0.3.1-mirror657.2`, apart from the place of the
+  API key.
+
+### Fixed
+
+- A reply could stay silent, without an error, when Soniox closed its speech
+  stream (a time-out) in the moment in which the text of the reply ended. The
+  text is now spoken on a new stream, as when that happens earlier in a reply.
+  Upstream's 0.3.1 has this fault too.
+
 ## 0.3.1-mirror657.2 (2026-12-12)
 
 > Fork release of [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox),

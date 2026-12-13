@@ -17,7 +17,7 @@
 [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox) is a fork of
 [TomGrozev/ha-soniox](https://github.com/TomGrozev/ha-soniox) 0.3.1, the
 upstream that the rest of this README describes. Its `mirror657` branch
-changes two things.
+changes four things.
 
 **1. Soniox alone decides when you have finished speaking.**
 
@@ -33,7 +33,9 @@ changes two things.
   length* (15 s, after which the turn ends with what was heard) and *Keep
   listening after a wake-word leftover* (on; a pause after a lone short first
   word such as "Ja." does not end the turn, see
-  [kororos/ha-soniox#1](https://github.com/kororos/ha-soniox/issues/1)).
+  [kororos/ha-soniox#1](https://github.com/kororos/ha-soniox/issues/1)). When
+  the assistant has just asked something, that word is your answer and ends the
+  turn at once.
 
 **2. The words can go out over MQTT while you speak.**
 
@@ -70,12 +72,66 @@ changes two things.
   - Nothing is published while MQTT is not set up. A broker that fails or
     hangs never delays or fails the voice turn.
   - Every client that the broker lets subscribe to the topic can read the
-    words.
+    words. To keep those of phones, browsers and other rooms away from it,
+    choose the satellites of the display in *Live words only from these voice
+    devices*: for anybody else nothing goes out, not even that somebody speaks.
+    Home Assistant does not tell a speech-to-text entity who speaks, so this
+    looks at inner parts of Home Assistant. When a new version changes those,
+    nothing is published and the log says why. The same happens to a satellite
+    that lets Home Assistant listen for the wake word, when ten newer runs of
+    its assistant started while it waited.
+
+**3. The speech settings are also entities, and a change takes no reload.**
+
+- **Why:** only an administrator can open the **Configure** screen, and every
+  change on it reloaded the integration, which took the speech entities away
+  for a moment and cut off a reply that was being spoken.
+- **What:** ten settings are also entities on the integration's device. Every
+  user who may control entities can set them, for example on a panel beside a
+  voice satellite, and so can an automation:
+
+  | Entity | Values | Counts from |
+  | --- | --- | --- |
+  | *Voice* (select) | the voices of the chosen model | the next reply |
+  | *Speaking speed* (number) | the range of the model, such as 0.7–1.3 | the next reply |
+  | *Shorter pauses* (switch) | on, off | the next reply |
+  | *Longest wait after speech* (number) | 500–3000 ms | the next turn |
+  | *Faster end of speech* (number) | 0–3 | the next turn |
+  | *End-of-speech sensitivity* (number) | -1 to 1 | the next turn |
+  | *Maximum command length* (number) | 5–60 s | the next turn |
+  | *Identify the spoken language* (switch) | on, off | the next turn |
+  | *Keep listening after a wake-word leftover* (switch) | on, off | the next turn |
+  | *Live words* (switch) | on, off | the next turn |
+
+  - The screen and the entities show the same values, whichever side changed
+    them. A turn or a reply that is running keeps the values it started with.
+    Only another model still reloads the integration, and a voice that Soniox
+    added after the integration was loaded.
+  - The state of *Voice* is the voice's id. Its attribute `voices` says for
+    each id what a person can choose by:
+
+    ```json
+    {"Arthur": {"name": "Arthur", "gender": "male", "accent": "British", "character": "deep, mature",
+                "description": "A deep, mature male voice with a rich British accent, ...",
+                "label": "Arthur — male, British accent, deep, mature", "available": true}}
+    ```
+
+  - A voice set in an Assist assistant, or given with a request, wins over the
+    entity.
+  - There is one set of values for each config entry, so a change counts for
+    every device that speaks or listens through it.
+
+**4. It signs in to Soniox in the way that still works after 15 January 2027.**
+
+- **Why:** from that day on Soniox refuses a WebSocket connection that sends
+  the API key in its first message, as upstream 0.3.1 does.
+- **What:** the key goes with the connection, in its `Authorization` header.
+  There is nothing to set.
 - **Install:** in HACS, add `https://github.com/SixFive7/ha-soniox` as the
   custom repository instead of the upstream URL. HACS installs a release or the
   default branch.
 
-See [CHANGELOG.md](CHANGELOG.md) (`0.3.1-mirror657.1` and `0.3.1-mirror657.2`)
+See [CHANGELOG.md](CHANGELOG.md) (`0.3.1-mirror657.1` to `0.3.1-mirror657.3`)
 for the details.
 
 ---
@@ -183,9 +239,10 @@ defaults:
 | STT endpoint latency adjustment level | `0` | 0–3. A higher level ends the turn sooner. |
 | Let Soniox end the turn | on | Realtime STT. Home Assistant 2026.5 and newer then runs no silence detection of its own, so Soniox endpoint detection alone ends the turn. Off: Home Assistant's silence detection ends the turn as well, whichever comes first. |
 | Maximum command length (s) | `15` | 5–60 s. While Soniox ends the turn, the turn ends with what was heard after this much audio. |
-| Keep listening after a wake-word leftover | on | While Soniox ends the turn, an endpoint after one short word that ends within the first 1.5 s (often the tail of the wake word) does not end the turn. If nothing more is said within the endpoint max delay, the turn ends with that word. |
+| Keep listening after a wake-word leftover | on | While Soniox ends the turn, an endpoint after one short word that ends within the first 1.5 s (often the tail of the wake word) does not end the turn. If nothing more is said within the endpoint max delay, the turn ends with that word. One word that answers a question of the assistant ends the turn at once; it counts as an answer when the assistant's last words in the conversation, at most five minutes ago, end in a question mark. |
 | Send home names to Soniox | off | Sends exposed entity names, aliases, area and floor names as context terms. Because it sends home data to Soniox, it stays off until you enable it. |
 | Publish live words over MQTT | off | Realtime STT. While the user speaks, publishes the words Soniox hears so far through Home Assistant's MQTT integration (format in the fork section above). Text only, QoS 0, not retained. Every client allowed to subscribe to the topic can read the words. |
+| Live words only from these voice devices | *(everybody)* | The Assist satellites whose words may be published. For every other satellite, browser or phone, and for a command whose origin Home Assistant does not show, nothing goes out at all. |
 | MQTT topic for the live words | `soniox/live` | The topic of those messages. It may not contain the wildcards `+` and `#` or start with `$`. An empty field saves `soniox/live`. |
 | TTS model | `tts-rt-v2` | Soniox real-time TTS model. |
 | Default TTS voice | `Maya` | Any voice from the Soniox catalog (see below). |
@@ -193,11 +250,16 @@ defaults:
 | TTS audio format | `mp3` | `mp3`, `wav`, or `pcm_s16le`. |
 | TTS sample rate | `24000` | Used only for raw/wav formats. |
 | Default speaking speed | `1.0` | Shown only for models that support speed adjustment. |
+| Shorter pauses between the words | off | Soniox's `reduce_silence`. Shown only for models that support it. |
+| STT end-of-speech sensitivity | `0` | -1 to 1. How easily Soniox takes a pause for the end of what you say: higher ends the turn sooner, below 0 waits longer. Soniox advises against a value below 0 while the latency adjustment level is above 0. |
+
+Ten of these are also entities, see the fork section above.
 
 Per-service-call overrides:
 
 - `voice`: any voice name (Maya, Adrian, Kenji, Sofia, …).
 - `preferred_format`: `mp3`, `wav`, or `pcm_s16le` (Assist pipelines request their output format through this option).
+- `reduce_silence`: `true` or `false`, for a model that supports it.
 
 ## Use it in the Assist pipeline
 

@@ -7,6 +7,7 @@ integration can adapt its advertised options without hardcoding them.
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass, replace
 from typing import Any, Final
 
@@ -23,6 +24,17 @@ DEFAULT_SPEED_MAX: Final = 1.3
 _EM_DASH: Final = "\u2014"
 _CUSTOM_LABEL: Final = f" {_EM_DASH} custom"
 
+# Soniox describes its own voices in one pattern: "A deep, mature male voice
+# with a rich British accent, measured pacing, and a tone that feels ...".
+_CHARACTER_RE: Final = re.compile(
+    r"(?:an?\s+)?([a-z][a-z, -]*?)\s+(?:(?:male|female|neutral)\s+)?voice\b",
+    re.IGNORECASE,
+)
+_ACCENT_RE: Final = re.compile(r"\b([A-Z][a-z]+(?:[ -][A-Z][a-z]+)*) accent\b")
+_NO_CHARACTER: Final = frozenset({"a", "an", "male", "female", "neutral"})
+# A longer list of words is no character in a few words any more.
+_MAX_CHARACTER_WORDS: Final = 3
+
 
 @dataclass(frozen=True)
 class CatalogVoice:
@@ -31,8 +43,26 @@ class CatalogVoice:
     voice_id: str
     label: str  # "Name — gender" | bare name
     gender: str = ""
-    accent: str = ""
+    accent: str = ""  # Soniox's whole description of the voice
     custom: bool = False
+    name: str = ""
+
+    @property
+    def traits(self) -> tuple[str, str]:
+        """Return the accent and the character that the description names.
+
+        Such as ("British", "deep, mature"); "" for what it does not name.
+        """
+        accent = _ACCENT_RE.search(self.accent)
+        character = _CHARACTER_RE.match(self.accent)
+        words = [
+            word
+            for part in (character[1].split(",") if character else ())
+            if (word := part.strip()) and word.lower() not in _NO_CHARACTER
+        ]
+        if len(words) > _MAX_CHARACTER_WORDS:
+            words = []
+        return (accent[1] if accent else "", ", ".join(words))
 
 
 @dataclass(frozen=True)
@@ -45,6 +75,7 @@ class CatalogModel:
     speed_max: float = DEFAULT_SPEED_MAX
     voices: tuple[CatalogVoice, ...] = ()
     custom_voices: tuple[CatalogVoice, ...] = ()
+    supports_silence_reduction: bool = False
 
 
 @dataclass(frozen=True)
@@ -125,6 +156,7 @@ def _parse_voice(entry: Any) -> CatalogVoice | None:
         label=_voice_label(voice_id, gender),
         gender=gender,
         accent=accent,
+        name=voice_id,
     )
 
 
@@ -162,6 +194,7 @@ def _parse_model(entry: Any) -> CatalogModel | None:
         speed_min=speed_min,
         speed_max=speed_max,
         voices=voices,
+        supports_silence_reduction=entry.get("supports_silence_reduction") is True,
     )
 
 
@@ -196,7 +229,7 @@ def parse_catalog(models_payload: Any, voices_payload: Any) -> SonioxCatalog:
                     name = voice_id
                 label = f"{name}{_CUSTOM_LABEL}"
                 voice = CatalogVoice(
-                    voice_id=voice_id, label=label, custom=True
+                    voice_id=voice_id, label=label, custom=True, name=name
                 )
                 raw_ready = entry.get("models")
                 if not isinstance(raw_ready, list):

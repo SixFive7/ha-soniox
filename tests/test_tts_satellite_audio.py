@@ -209,7 +209,6 @@ async def test_request_without_options_sends_entry_defaults(
     entity = await _load_entity(hass, aioclient_mock)
     config = await _stream(entity, mock_soniox_ws)
     assert _without_stream_id(config) == {
-        "api_key": "test-api-key",
         "model": "tts-rt-v2",
         "language": "en",
         "voice": "Maya",
