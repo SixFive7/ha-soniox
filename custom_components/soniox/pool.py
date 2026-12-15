@@ -291,9 +291,10 @@ class _TTSConnection:
                 stream.finish()
         if payload.get("terminated"):
             for stream in self._targets(stream_id):
-                if not stream.finished:
+                if not stream.finished and stream.chars_sent:
                     # Neither audio_end, nor an error, nor a 408 came first:
-                    # Soniox ended the stream before all of its audio.
+                    # Soniox ended the stream before all of its audio. (A
+                    # stream that got no text has nothing to lose.)
                     _LOGGER.warning(
                         "Soniox TTS stream %s was ended by Soniox without "
                         "audio_end, so the reply may be cut short (%s)",

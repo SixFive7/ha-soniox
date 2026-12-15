@@ -907,6 +907,27 @@ async def test_a_stream_ended_without_audio_end_is_a_warning(
     await _unload(hass, entry)
 
 
+async def test_an_empty_stream_ended_without_audio_end_warns_nothing(
+    hass, aioclient_mock, mock_soniox_ws, caplog
+):
+    """A reply without text ends its stream with text_end: nothing to lose."""
+    entry, tts = await _setup_entry(hass, aioclient_mock)
+    gen = _ScriptedGen()
+
+    async def _terminated(ws):
+        await _wait_for(lambda: _text_ends(ws))
+        return {"terminated": True, "stream_id": _text_ends(ws)[0]["stream_id"]}
+
+    ws = mock_soniox_ws([_terminated, asyncio.Event()], url=_TTS_URL)
+    reply = asyncio.create_task(_collect(tts, gen, _pcm()))
+    gen.close()
+
+    assert await asyncio.wait_for(reply, timeout=10) == []
+    assert _texts(ws) == []
+    assert _cut_warnings(caplog) == []
+    await _unload(hass, entry)
+
+
 @pytest.mark.parametrize(
     ("text", "text_end"),
     [("Hello there.", "text_end sent"), ("Let me check", "no text_end sent")],
