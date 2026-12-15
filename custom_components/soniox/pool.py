@@ -106,6 +106,17 @@ class _Stream:
     # Woken when this stream ends (cleanly, by retirement, or by conn failure)
     # so a request pump notices a retirement even when no new text arrives.
     on_finish: Callable[[], None] | None = None
+    # What a warning about an early end reports. Soniox ends a stream that
+    # spoke all its text with ``audio_end`` and then ``terminated``
+    # (https://soniox.com/docs/tts/rt/termination); every other end of a
+    # request stream may have left part of the reply unspoken. The counts are
+    # sizes only: a warning never holds the text itself.
+    audio_bytes: int = 0
+    audio_end: bool = False
+    chars_sent: int = 0
+    text_end_sent: bool = False
+    # Soniox's request_id of an error frame, which Soniox support asks for.
+    request_id: str | None = None
 
     def finish(self, error: str | None = None) -> None:
         """Terminate the stream (cleanly or with an error for its consumer)."""
@@ -114,9 +125,28 @@ class _Stream:
         self.finished = True
         if error is not None:
             self.error = error
+            if not self.warm_up:
+                _LOGGER.warning(
+                    "Soniox TTS stream %s ended with an error, so the reply may "
+                    "be cut short: %s (%s)",
+                    self.stream_id,
+                    error,
+                    self.progress(),
+                )
         self.queue.put_nowait(None)
         if self.on_finish is not None:
             self.on_finish()
+
+    def progress(self) -> str:
+        """How far this stream got, for a warning: sizes and flags, no text."""
+        parts = [
+            f"{self.audio_bytes} bytes of audio",
+            f"{self.chars_sent} characters of text sent",
+            "text_end sent" if self.text_end_sent else "no text_end sent",
+        ]
+        if self.request_id:
+            parts.append(f"request_id {self.request_id}")
+        return ", ".join(parts)
 
 
 @dataclass
@@ -128,11 +158,15 @@ class _Segment:
     sent_text: list[str] = field(default_factory=list)
     # Last _SENTENCE_TAIL_CHARS of sent_text, for the sentence-end check.
     text_tail: str = ""
-    text_end_sent: bool = False
     retired_handled: bool = False
     # True when this segment was opened to carry another segment's replayed
     # text, so a second retirement of that same text fails instead of looping.
     replayed: bool = False
+
+    @property
+    def text_end_sent(self) -> bool:
+        """True once our text_end went to this segment's stream."""
+        return self.stream.text_end_sent
 
     @property
     def closed_for_text(self) -> bool:
@@ -242,15 +276,30 @@ class _TTSConnection:
                 err_code,
                 payload.get("error_message"),
                 payload.get("error_type"),
+                payload.get("request_id"),
             )
             return
         if audio_b64 := payload.get("audio"):
             audio = base64.b64decode(audio_b64)
             for stream in self._targets(stream_id):
                 stream.had_audio = True
+                stream.audio_bytes += len(audio)
                 stream.queue.put_nowait(audio)
-        if payload.get("terminated") or payload.get("audio_end"):
+        if payload.get("audio_end"):
             for stream in self._targets(stream_id):
+                stream.audio_end = True
+                stream.finish()
+        if payload.get("terminated"):
+            for stream in self._targets(stream_id):
+                if not stream.finished:
+                    # Neither audio_end, nor an error, nor a 408 came first:
+                    # Soniox ended the stream before all of its audio.
+                    _LOGGER.warning(
+                        "Soniox TTS stream %s was ended by Soniox without "
+                        "audio_end, so the reply may be cut short (%s)",
+                        stream.stream_id,
+                        stream.progress(),
+                    )
                 stream.finish()
 
     def _targets(self, stream_id: str | None) -> list[_Stream]:
@@ -271,6 +320,7 @@ class _TTSConnection:
         err_code: int | str,
         err_message: Any,
         err_type: Any = None,
+        request_id: Any = None,
     ) -> None:
         err_msg = err_message or str(err_code)
         stream = self._streams.get(stream_id) if stream_id is not None else None
@@ -302,10 +352,27 @@ class _TTSConnection:
             # fresh stream for any text that never reached synthesis — and keep
             # the conn alive (https://soniox.com/docs/tts/rt/connection-keepalive).
             stream.retired = True
+            if request_id:
+                stream.request_id = str(request_id)
             stream.finish()
-            _LOGGER.debug(
-                "Soniox TTS request stream %s retired (request timeout)", stream_id
-            )
+            if stream.had_audio:
+                # The pump replays only text that never spoke (else speech would
+                # repeat), so whatever this stream had not spoken yet is lost: a
+                # tail Soniox held back for more text, or, after our text_end,
+                # the rest of a synthesis whose deadline passed (a 408 means
+                # both: https://docs.soniox.com/api-reference/errors#request-timeout).
+                _LOGGER.warning(
+                    "Soniox TTS stream %s was retired by Soniox (request timeout) "
+                    "after it had spoken; text sent to it may be unspoken and is "
+                    "not sent again, so the reply may be cut short (%s)",
+                    stream_id,
+                    stream.progress(),
+                )
+            else:
+                _LOGGER.debug(
+                    "Soniox TTS request stream %s retired (request timeout)",
+                    stream_id,
+                )
             return
         # A request-stream protocol error: surface it to that consumer and drop
         # the conn (defensive — a fresh warm is raised at the next STT start;
@@ -315,6 +382,8 @@ class _TTSConnection:
         if stream_id is None:
             _LOGGER.debug("Soniox TTS connection error %s: %s", err_code, err_msg)
         for target in self._targets(stream_id):
+            if request_id:
+                target.request_id = str(request_id)
             target.finish(error=f"Soniox TTS streaming error {err_code}: {err_msg}")
         self._drop = True
 
@@ -501,7 +570,10 @@ class _RequestSession:
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001 — surfaced to the consumer below
-            _LOGGER.debug("Soniox TTS request pump failed: %s", err)
+            # The reply ends here, after whatever audio already went out.
+            _LOGGER.warning(
+                "Soniox TTS request failed, so the reply may be cut short: %s", err
+            )
             self._error = err
         finally:
             self._output.put_nowait(None)
@@ -689,12 +761,13 @@ class _RequestSession:
             {"text": text, "text_end": False, "stream_id": seg.stream.stream_id}
         )
         seg.sent_text.append(text)
+        seg.stream.chars_sent += len(text)
         seg.text_tail = (seg.text_tail + text)[-_SENTENCE_TAIL_CHARS:]
 
     async def _send_text_end(self, seg: _Segment) -> None:
         if seg.text_end_sent:
             return
-        seg.text_end_sent = True
+        seg.stream.text_end_sent = True
         await seg.conn.send_json(
             {"text": "", "text_end": True, "stream_id": seg.stream.stream_id}
         )

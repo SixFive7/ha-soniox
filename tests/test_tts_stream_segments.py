@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 from pathlib import Path
 
 import pytest
@@ -819,4 +820,286 @@ async def test_end_of_message_after_sentence_text_end_sends_no_second(
     assert chunks == [b"AAA"]
     assert len(_configs(ws)) == 1
     assert len(_text_ends(ws)) == 1
+    await _unload(hass, entry)
+
+
+# -- warnings when a reply may be cut short -----------------------------------
+#
+# Soniox ends a stream that spoke all its text with audio_end and then
+# terminated (https://soniox.com/docs/tts/rt/termination). Every other end of a
+# request stream may leave the end of the reply unspoken, and the satellite
+# only notices that the audio stopped: these ends are warnings, so a reply
+# that was cut short can be traced afterwards. The warnings carry sizes, never
+# the text.
+
+
+def _cut_warnings(caplog) -> list[str]:
+    """Warnings of the pool."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == pool_module.__name__ and record.levelno >= logging.WARNING
+    ]
+
+
+def _no_text_in(warnings: list[str], *texts: str) -> bool:
+    """True when no warning holds any of the texts of the reply."""
+    return not any(text.strip() in warning for warning in warnings for text in texts)
+
+
+async def test_a_reply_that_ends_with_audio_end_warns_nothing(
+    hass, aioclient_mock, mock_soniox_ws, caplog
+):
+    """The documented end: audio_end, then terminated."""
+    entry, tts = await _setup_entry(hass, aioclient_mock)
+    gen = _ScriptedGen()
+
+    async def _last_audio(ws):
+        await _wait_for(lambda: _text_ends(ws))
+        return {
+            "audio": _b64(b"AAA"),
+            "audio_end": True,
+            "stream_id": _sid_for_text(ws, 0),
+        }
+
+    async def _terminated(ws):
+        return {"terminated": True, "stream_id": _sid_for_text(ws, 0)}
+
+    mock_soniox_ws([_last_audio, _terminated, asyncio.Event()], url=_TTS_URL)
+    reply = asyncio.create_task(_collect(tts, gen, _pcm()))
+    gen.push("Hello there.")
+    gen.close()
+
+    assert await asyncio.wait_for(reply, timeout=10) == [b"AAA"]
+    assert _cut_warnings(caplog) == []
+    await _unload(hass, entry)
+    assert _cut_warnings(caplog) == []
+
+
+async def test_a_stream_ended_without_audio_end_is_a_warning(
+    hass, aioclient_mock, mock_soniox_ws, caplog
+):
+    """terminated without audio_end, an error or a 408 before it."""
+    entry, tts = await _setup_entry(hass, aioclient_mock)
+    gen = _ScriptedGen()
+    text = "Hello there, this is the whole reply."
+
+    async def _audio(ws):
+        await _wait_for(lambda: _text_ends(ws))
+        return {"audio": _b64(b"AAAA"), "stream_id": _sid_for_text(ws, 0)}
+
+    async def _terminated(ws):
+        return {"terminated": True, "stream_id": _sid_for_text(ws, 0)}
+
+    ws = mock_soniox_ws([_audio, _terminated, asyncio.Event()], url=_TTS_URL)
+    reply = asyncio.create_task(_collect(tts, gen, _pcm()))
+    gen.push(text)
+    gen.close()
+
+    assert await asyncio.wait_for(reply, timeout=10) == [b"AAAA"]
+    assert _cut_warnings(caplog) == [
+        (
+            f"Soniox TTS stream {_sid_for_text(ws, 0)} was ended by Soniox without "
+            "audio_end, so the reply may be cut short (4 bytes of audio, "
+            f"{len(text)} characters of text sent, text_end sent)"
+        )
+    ]
+    await _unload(hass, entry)
+
+
+@pytest.mark.parametrize(
+    ("text", "text_end"),
+    [("Hello there.", "text_end sent"), ("Let me check", "no text_end sent")],
+)
+async def test_a_retirement_after_speech_is_a_warning(
+    hass, aioclient_mock, mock_soniox_ws, caplog, text, text_end
+):
+    """A 408 after audio: what was not spoken yet is not sent again."""
+    entry, tts = await _setup_entry(hass, aioclient_mock)
+    gen = _ScriptedGen()
+
+    async def _audio(ws):
+        await _wait_for(lambda: _texts(ws))
+        if text.endswith("."):
+            await _wait_for(lambda: _text_ends(ws))
+        return {"audio": _b64(b"AAA"), "stream_id": _sid_for_text(ws, 0)}
+
+    async def _retire(ws):
+        return {**_retired_first(ws), "request_id": "req-408"}
+
+    ws = mock_soniox_ws([_audio, _retire, asyncio.Event()], url=_TTS_URL)
+    reply = asyncio.create_task(_collect(tts, gen, _pcm()))
+    gen.push(text)
+    if text.endswith("."):
+        gen.close()
+    else:
+        # The text pauses mid-sentence (a tool call) and Soniox retires the
+        # stream meanwhile; the reply then ends.
+        await _wait_for(lambda: any("retired" in w for w in _cut_warnings(caplog)))
+        gen.close()
+
+    assert await asyncio.wait_for(reply, timeout=10) == [b"AAA"]
+    warnings = _cut_warnings(caplog)
+    assert warnings == [
+        (
+            f"Soniox TTS stream {_sid_for_text(ws, 0)} was retired by Soniox "
+            "(request timeout) after it had spoken; text sent to it may be "
+            "unspoken and is not sent again, so the reply may be cut short (3 "
+            f"bytes of audio, {len(text)} characters of text sent, {text_end}, "
+            "request_id req-408)"
+        )
+    ]
+    assert _no_text_in(warnings, text)
+    assert len(_texts(ws)) == 1  # nothing was sent again
+    await _unload(hass, entry)
+
+
+async def test_a_retirement_before_speech_warns_nothing(
+    hass, aioclient_mock, mock_soniox_ws, caplog
+):
+    """A 408 on text that never spoke is replayed: nothing is lost."""
+    entry, tts = await _setup_entry(hass, aioclient_mock)
+    gen = _ScriptedGen()
+
+    async def _retire(ws):
+        await _wait_for(lambda: _texts(ws))
+        return _retired_first(ws)
+
+    async def _speak(ws):
+        await _wait_for(lambda: len(_texts(ws)) >= 2 and _told_the_end(ws, 1))
+        return {
+            "audio": _b64(b"BBB"),
+            "audio_end": True,
+            "stream_id": _sid_for_text(ws, 1),
+        }
+
+    async def _terminated(ws):
+        return {"terminated": True, "stream_id": _sid_for_text(ws, 1)}
+
+    ws = mock_soniox_ws([_retire, _speak, _terminated, asyncio.Event()], url=_TTS_URL)
+    reply = asyncio.create_task(_collect(tts, gen, _pcm()))
+    gen.push("Hello")
+    gen.close()
+
+    await _spoken_once(hass, entry, ws, reply)
+    assert _cut_warnings(caplog) == []
+
+
+async def test_an_error_after_speech_is_a_warning(
+    hass, aioclient_mock, mock_soniox_ws, caplog
+):
+    """An error frame ends the stream, after the audio that came before it."""
+    entry, tts = await _setup_entry(hass, aioclient_mock)
+    gen = _ScriptedGen()
+    text = "Hello there."
+
+    async def _audio(ws):
+        await _wait_for(lambda: _text_ends(ws))
+        return {"audio": _b64(b"AAA"), "stream_id": _sid_for_text(ws, 0)}
+
+    async def _error(ws):
+        return {
+            "stream_id": _sid_for_text(ws, 0),
+            "error_code": 500,
+            "error_type": "internal_error",
+            "error_message": "Internal error",
+            "request_id": "req-500",
+        }
+
+    ws = mock_soniox_ws([_audio, _error, asyncio.Event()], url=_TTS_URL)
+    audio = await _stream_gen(tts, gen, _pcm())
+    gen.push(text)
+    gen.close()
+    chunks = []
+    with pytest.raises(HomeAssistantError):
+        async with asyncio.timeout(10):
+            async for chunk in audio:
+                chunks.append(chunk)
+
+    assert chunks == [b"AAA"]
+    warnings = _cut_warnings(caplog)
+    assert warnings == [
+        (
+            f"Soniox TTS stream {_sid_for_text(ws, 0)} ended with an error, so "
+            "the reply may be cut short: Soniox TTS streaming error 500: Internal "
+            f"error (3 bytes of audio, {len(text)} characters of text sent, "
+            "text_end sent, request_id req-500)"
+        )
+    ]
+    assert _no_text_in(warnings, text)
+    await _unload(hass, entry)
+
+
+async def test_a_lost_connection_is_a_warning(
+    hass, aioclient_mock, mock_soniox_ws, caplog
+):
+    """The connection closes after the first audio of the reply."""
+    entry, tts = await _setup_entry(hass, aioclient_mock)
+    gen = _ScriptedGen()
+    text = "Hello there."
+
+    async def _audio(ws):
+        await _wait_for(lambda: _text_ends(ws))
+        return {"audio": _b64(b"AAA"), "stream_id": _sid_for_text(ws, 0)}
+
+    # The script ends after the audio: Soniox closed the connection.
+    ws = mock_soniox_ws([_audio], url=_TTS_URL)
+    audio = await _stream_gen(tts, gen, _pcm())
+    gen.push(text)
+    gen.close()
+    chunks = []
+    with pytest.raises(HomeAssistantError):
+        async with asyncio.timeout(10):
+            async for chunk in audio:
+                chunks.append(chunk)
+
+    assert chunks == [b"AAA"]
+    assert _cut_warnings(caplog) == [
+        (
+            f"Soniox TTS stream {_sid_for_text(ws, 0)} ended with an error, so "
+            "the reply may be cut short: Soniox TTS streaming connection failed: "
+            f"peer closed connection (3 bytes of audio, {len(text)} characters "
+            "of text sent, text_end sent)"
+        )
+    ]
+    await _unload(hass, entry)
+
+
+async def test_a_failed_request_is_a_warning(
+    hass, aioclient_mock, mock_soniox_ws, caplog
+):
+    """Replayed text retired again ends the reply in silence: a warning."""
+    entry, tts = await _setup_entry(hass, aioclient_mock)
+    gen = _ScriptedGen()
+
+    async def _retire(ws, index):
+        await _wait_for(lambda: len(_texts(ws)) >= index + 1)
+        return {
+            "stream_id": _sid_for_text(ws, index),
+            "error_code": 408,
+            "error_type": "request_timeout",
+            "error_message": "no text",
+        }
+
+    async def _a_retire(ws):
+        return await _retire(ws, 0)
+
+    async def _b_retire(ws):
+        return await _retire(ws, 1)
+
+    ws = mock_soniox_ws([_a_retire, _b_retire, asyncio.Event()], url=_TTS_URL)
+    task = asyncio.create_task(_collect(tts, gen, _pcm()))
+    gen.push("Hello")
+    with pytest.raises(HomeAssistantError):
+        await asyncio.wait_for(task, timeout=3)
+    gen.close()
+
+    warnings = _cut_warnings(caplog)
+    assert warnings == [
+        (
+            "Soniox TTS request failed, so the reply may be cut short: Soniox "
+            f"TTS stream {_sid_for_text(ws, 1)} retired twice before speaking"
+        )
+    ]
+    assert _no_text_in(warnings, "Hello")
     await _unload(hass, entry)
