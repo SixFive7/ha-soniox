@@ -138,10 +138,11 @@ class Mp3Length(AudioLength):
 
     A frame header tells the frame's length in bytes and its number of samples,
     so only the four header bytes of each frame are read; the rest is passed by.
-    Bytes left at the end of a chunk wait for the next one. A Xing, Info or VBRI
-    frame that opens the stream is counted apart: a decoder does not play it at
-    the start of a file, but does in the middle, where the joined audio of a
-    later stream has it (audio_join.py drops only that stream's ID3 tag).
+    Bytes left at the end of a chunk wait for the next one, and a frame counts
+    once all of it has come. A Xing, Info or VBRI frame that opens the stream
+    is counted apart: a decoder does not play it at the start of a file, but
+    does in the middle, where the joined audio of a later stream has it
+    (audio_join.py drops only that stream's ID3 tag).
     """
 
     def __init__(self) -> None:
@@ -149,6 +150,8 @@ class Mp3Length(AudioLength):
         # Bytes of the current tag or frame still to pass.
         self._skip = 0
         self._tag_checked = False
+        # The samples of the frame being passed: they count once it is whole.
+        self._frame_samples = 0
         self.info_samples: int | None = None
         self.frames = 0
 
@@ -161,6 +164,10 @@ class Mp3Length(AudioLength):
                 self._skip -= passed
                 if self._skip:
                     return
+                if self._frame_samples:  # a stream can stop inside a frame
+                    self.samples += self._frame_samples
+                    self.frames += 1
+                    self._frame_samples = 0
             if not self._tag_checked:
                 if len(self._buf) < 10:
                     if b"ID3".startswith(bytes(self._buf[:3])):
@@ -191,16 +198,14 @@ class Mp3Length(AudioLength):
                 else:
                     self.info_samples = 0
             self.rate = rate
-            if samples:
-                self.samples += samples
-                self.frames += 1
+            self._frame_samples = samples
             self._skip = length
 
     def close(self) -> None:
+        if self.info_samples is None:
+            self.info_samples = 0  # not a single whole frame
         if self._skip or self._buf:
             raise Uncountable("the audio ends inside an MPEG frame")
-        if self.info_samples is None:
-            self.info_samples = 0  # not a single frame
 
     @staticmethod
     def _frame(head: bytes) -> tuple[int, int, int, int]:
@@ -376,13 +381,19 @@ class StreamTimes:
     def _timestamps(self, timestamps: Any) -> None:
         if self.finished:
             return
-        chars = timestamps["characters"]
-        starts = timestamps["character_start_times_seconds"]
-        ends = timestamps["character_end_times_seconds"]
+        # An empty object, or one without these lists, holds no times.
+        chars = timestamps.get("characters") or []
+        starts = timestamps.get("character_start_times_seconds") or []
+        ends = timestamps.get("character_end_times_seconds") or []
         if not len(chars) == len(starts) == len(ends):
             raise Uncountable("timestamps with lists of different lengths")
         # One time per character of the published text, so a reader can count.
-        if any(not isinstance(char, str) or len(char) != 1 for char in chars):
+        # Half of a UTF-16 surrogate pair is no character, nor can it go out
+        # as UTF-8.
+        if any(
+            not isinstance(char, str) or len(char) != 1 or "\ud800" <= char <= "\udfff"
+            for char in chars
+        ):
             raise Uncountable("a timestamp that is not for one character")
         self.chars += chars
         self.starts += [float(start) for start in starts]
@@ -402,7 +413,13 @@ class StreamTimes:
         self.finished = True
         self.spoken = spoken
         self.failed = failed
-        self.length.close()
+        try:
+            self.length.close()
+        except Uncountable:
+            # A failed stream can stop anywhere, also inside a frame: its
+            # audio counts as far as it is whole, and the end says it failed.
+            if not failed:
+                raise
         self._reply.release()
 
     def _replayed(self) -> None:

@@ -125,7 +125,8 @@ def mqtt_messages(hass) -> Iterator[list[SimpleNamespace]]:
         messages.append(
             SimpleNamespace(
                 topic=topic,
-                payload=json.loads(payload),
+                # Home Assistant's MQTT client sends a str payload as UTF-8.
+                payload=json.loads(payload.encode("utf-8")),
                 qos=kwargs.get("qos"),
                 retain=kwargs.get("retain"),
                 at=asyncio.get_running_loop().time(),

@@ -380,7 +380,10 @@ async def test_a_strange_frame_never_breaks_the_reply(
     )
     end = await _the_end(messages)
 
-    assert (end["complete"], end["reason"]) == (False, "error")
+    assert (end["complete"], end["reason"]) == (
+        False,
+        "timestamps with lists of different lengths",
+    )
     await hass.config_entries.async_unload(entry.entry_id)
 
 

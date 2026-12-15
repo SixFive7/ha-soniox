@@ -62,6 +62,7 @@ from .helpers import (
     CHUNK,
     load_entry,
     pair_pipeline,
+    setting_id,
     speech_entities,
     stt_url,
     tts_url,
@@ -794,4 +795,51 @@ async def test_runs_that_look_different_are_told_once(
     assert len(warnings) == 1
     assert "look different" in warnings[0]
     assert [start["satellite"] for start in of_type(messages, "start")] == satellites
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+# -- the claim outlives the entity ----------------------------------------------
+
+
+@pytest.mark.parametrize("between", ["a reload", "the switch off and on"])
+async def test_a_claimed_run_stays_claimed(
+    hass, mock_catalog, mock_soniox_ws, runs, messages, between
+):
+    """Home Assistant keeps which run asked for its own reply, not the entity:
+    a reload of the entry while the run speaks (another model, say) makes a
+    new entity, and what a tool says next is still not the run's reply."""
+    entry = await load_entry(hass, mock_catalog, ON)
+    engine = speech_entities(hass)[2].entity_id
+    runs([_run("ours", EXAMPLE, *HEARD, STREAMS)], engine=engine)
+
+    async def speak() -> None:
+        reply = _soniox_speaks(mock_soniox_ws)
+        with _in_conversation(hass, "ours"):
+            response = await speech_entities(hass)[2].async_stream_tts_audio(
+                TTSAudioRequest(
+                    language="en",
+                    options={ATTR_PREFERRED_FORMAT: "mp3"},
+                    message_gen=_words("Okay."),
+                )
+            )
+        assert b"".join([chunk async for chunk in response.data_gen])
+        await _replied(hass, reply)
+
+    await speak()  # the run's own reply
+    if between == "a reload":
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    else:
+        switch = setting_id(hass, entry, "switch", CONF_TTS_MQTT_REPLY_TIMINGS)
+        for service in ("turn_off", "turn_on"):
+            await hass.services.async_call(
+                "switch", service, {"entity_id": switch}, blocking=True
+            )
+    assert speech_entities(hass)[2].entity_id == engine
+    await speak()  # what a tool says while the run still speaks
+
+    assert [start["satellite"] for start in of_type(messages, "start")] == [
+        EXAMPLE,
+        None,
+    ]
     await hass.config_entries.async_unload(entry.entry_id)

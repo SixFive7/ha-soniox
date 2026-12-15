@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import deque
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -54,7 +53,7 @@ from .const import (
 from .entity import soniox_device_info
 from .live_words import mqtt_is_set_up
 from .options import can_reduce_silence, selected_tts_model
-from .origin import CLAIMED_RUNS, LooksDifferent, UnknownOrigin, replying_satellite
+from .origin import LooksDifferent, UnknownOrigin, claimed_runs, replying_satellite
 from .reply_timings import TIMED_FORMATS, TIMED_MODELS, ReplyTimings
 
 _LOGGER = logging.getLogger(__name__)
@@ -106,8 +105,6 @@ class SonioxTTSEntity(TextToSpeechEntity):
         self._entry = entry
         self._attr_unique_id = tts_unique_id(entry.entry_id)
         self._attr_device_info = soniox_device_info(entry)
-        # The pipeline runs that asked for their own reply (origin.py).
-        self._claimed_runs: deque[tuple[str, str]] = deque(maxlen=CLAIMED_RUNS)
         # Why reply timings are not published as asked, each reason told once.
         self._warned: set[str] = set()
 
@@ -212,7 +209,7 @@ class SonioxTTSEntity(TextToSpeechEntity):
             # what a tool says meanwhile is not taken for it (origin.py).
             try:
                 satellite = replying_satellite(
-                    self.hass, self.entity_id, self._claimed_runs
+                    self.hass, self.entity_id, claimed_runs(self.hass)
                 )
             except UnknownOrigin as err:
                 if isinstance(err, LooksDifferent):

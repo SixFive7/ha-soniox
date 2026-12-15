@@ -179,6 +179,18 @@ def test_audio_that_ends_inside_a_frame_cannot_be_counted():
         length.close()
 
 
+def test_a_frame_counts_once_it_is_whole():
+    """A stream can stop inside a frame: the part of it that came is no audio."""
+    length = Mp3Length()
+    length.feed(ID3_TAG + mp3_frames(3) + mp3_frames(1)[:100])
+    assert length.frames == 3
+    assert length.seconds == pytest.approx(3 * FRAME_SECONDS)
+
+    length.feed(mp3_frames(1)[100:])
+    length.close()
+    assert length.frames == 4
+
+
 def test_the_sample_rate_does_not_change_within_a_stream():
     length = Mp3Length()
     with pytest.raises(Uncountable):
@@ -494,8 +506,21 @@ async def test_a_failed_stream_ends_the_times(hass, entry, messages):
             ],
             "a timestamp that is not for one character",
         ),
+        (
+            [
+                {"timestamps": {"characters": ["a", "b"]}},
+                {"audio": base64.b64encode(mp3_frames(20)).decode()},
+            ],
+            "timestamps with lists of different lengths",
+        ),
     ],
-    ids=["back", "unreadable audio", "past the audio", "two characters"],
+    ids=[
+        "back",
+        "unreadable audio",
+        "past the audio",
+        "two characters",
+        "characters without times",
+    ],
 )
 async def test_what_does_not_add_up_ends_at_once(hass, entry, messages, frames, reason):
     """No further times, and the end does not wait for the reply."""
@@ -510,6 +535,114 @@ async def test_what_does_not_add_up_ends_at_once(hass, entry, messages, frames, 
     await asyncio.sleep(0.15)
     assert of_type(messages, "end") == [end]
     assert "ef" not in joined(messages)[0]
+
+
+@pytest.mark.parametrize(
+    "timestamps",
+    [
+        {},
+        {
+            "characters": None,
+            "character_start_times_seconds": None,
+            "character_end_times_seconds": None,
+        },
+        {"characters": []},
+    ],
+    ids=["empty", "null lists", "no characters"],
+)
+async def test_a_timestamps_object_without_times(hass, entry, messages, timestamps):
+    """It holds no times, and nothing is wrong with it."""
+    reply = _reply(hass, entry)
+    stream = reply.stream()
+
+    stream.timestamps(times("ab", 0.1))
+    stream.timestamps(timestamps)
+    _play(stream, _mp3("c", 0.3, 20))
+    reply.end(None)
+    end = await _the_end(messages)
+
+    assert joined(messages)[0] == "abc"
+    assert (end["complete"], end["reason"], end["chars"]) == (True, "finished", 3)
+
+
+@pytest.mark.parametrize(
+    ("audio_format", "audio", "seconds"),
+    [
+        ("mp3", ID3_TAG + mp3_frames(5) + mp3_frames(1)[:100], 0.12),
+        ("mp3", ID3_TAG + mp3_frames(1)[:100], 0.0),
+        ("wav", wav_header(24000) + bytes(2 * 2880 + 1), 0.12),
+        ("wav", wav_header(24000)[:20], 0.0),
+        ("pcm_s16le", bytes(2 * 2880 + 1), 0.12),
+    ],
+    ids=[
+        "mp3, inside a frame",
+        "mp3, inside its first frame",
+        "wav, inside a sample",
+        "wav, inside its header",
+        "pcm_s16le, inside a sample",
+    ],
+)
+async def test_a_stream_that_fails_inside_a_frame(
+    hass, entry, messages, audio_format, audio, seconds
+):
+    """The connection broke off in the middle of a frame (or of a sample, or
+    of the wav header): the stream failed, and what came of that unit is no
+    audio."""
+    reply = _reply(hass, entry, audio_format=audio_format)
+    stream = reply.stream()
+
+    stream.timestamps(times("ab", 0.05))
+    stream.audio(audio)
+    stream.finish(spoken=False, failed=True)
+    reply.end("failed")
+    end = await _the_end(messages)
+
+    assert joined(messages)[0] == "ab"
+    assert (end["complete"], end["reason"]) == (False, "a stream failed")
+    assert (end["audio"], end["streams"], end["chars"]) == (seconds, 1, 2)
+
+
+async def test_an_early_end_inside_a_frame_counts_whole_frames(hass, entry, messages):
+    reply = _reply(hass, entry)
+    stream = reply.stream()
+
+    stream.timestamps(times("ab", 0.05))
+    stream.audio(ID3_TAG + mp3_frames(5) + mp3_frames(1)[:100])
+    reply.end("cancelled")
+    end = await _the_end(messages)
+
+    assert (end["complete"], end["reason"]) == (False, "cancelled")
+    assert (end["audio"], end["streams"], end["chars"]) == (0.12, 1, 2)
+
+
+async def test_half_of_a_surrogate_pair_is_no_character(hass, entry, messages):
+    """Soniox's JSON can give half of a UTF-16 pair as a character of its own.
+    It cannot go out as UTF-8, so the times end there, and no message is
+    lost on the way."""
+    reply = _reply(hass, entry)
+    stream = reply.stream()
+    stream.timestamps(times("ab", 0.1))
+    stream.audio(ID3_TAG + mp3_frames(20))
+    await until(lambda: of_type(messages, "times"))
+
+    stream.timestamps(
+        {
+            "characters": ["\ud83d"],
+            "character_start_times_seconds": [0.3],
+            "character_end_times_seconds": [0.35],
+        }
+    )
+    stream.finish(spoken=True)
+    reply.end(None)
+    end = await _the_end(messages)
+
+    assert joined(messages)[0] == "ab"
+    assert (end["complete"], end["reason"], end["chars"]) == (
+        False,
+        "a timestamp that is not for one character",
+        2,
+    )
+    assert [m.payload["seq"] for m in messages] == list(range(len(messages)))
 
 
 async def test_equal_starts_are_no_step_back(hass, entry, messages):

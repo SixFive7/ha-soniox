@@ -18,11 +18,17 @@ from collections import deque
 from collections.abc import Collection
 
 from homeassistant.core import HomeAssistant
+from homeassistant.util.hass_dict import HassKey
 
-# How many runs that asked for their own reply an engine remembers. Home
-# Assistant keeps the events of the last 10 runs of each pipeline, and a run
-# counts only while it speaks.
+from .const import DOMAIN
+
+# How many runs that asked for their own reply are remembered. Home Assistant
+# keeps the events of the last 10 runs of each pipeline, and a run counts only
+# while it speaks.
 CLAIMED_RUNS = 32
+# Kept by Home Assistant, not by an entity: a reload of the entry makes a new
+# entity while a run may still be speaking.
+_CLAIMED_RUNS: HassKey[deque[tuple[str, str]]] = HassKey(f"{DOMAIN}_claimed_runs")
 
 
 class UnknownOrigin(Exception):
@@ -103,6 +109,11 @@ def speaking_satellite(hass: HomeAssistant, wanted: Collection[str]) -> str | No
     return None
 
 
+def claimed_runs(hass: HomeAssistant) -> deque[tuple[str, str]]:
+    """Return the pipeline runs that asked for their own reply."""
+    return hass.data.setdefault(_CLAIMED_RUNS, deque(maxlen=CLAIMED_RUNS))
+
+
 def replying_satellite(
     hass: HomeAssistant, engine: str | None, claimed: deque[tuple[str, str]]
 ) -> str | None:
@@ -121,8 +132,8 @@ def replying_satellite(
     A streamed reply begins while the agent still works, and a tool of the agent
     may then ask for speech in the same conversation (tts.speak, or an
     announcement on another device). The run asks for its own reply before
-    that, so the first request claims the run, in `claimed`, and every later
-    request while the run speaks is unknown.
+    that, so the first request claims the run, in `claimed` (claimed_runs),
+    and every later request while the run speaks is unknown.
     """
     if "assist_pipeline" not in hass.config.components:
         raise UnknownOrigin("Home Assistant runs no Assist pipelines")

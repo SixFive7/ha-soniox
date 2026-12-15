@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+> On the branch `mirror657` of
+> [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox), after
+> `0.3.1-mirror657.5`.
+
+### Fixed
+
+- Reply timings over MQTT:
+  - a `timestamps` object without times, such as an empty one, holds no
+    times; it no longer ends the reply's times with `error`. One that gives
+    characters without their times ends them with `timestamps with lists of
+    different lengths`, in place of `error`;
+  - which pipeline run has asked for its own reply is kept by Home
+    Assistant, no longer by the Text-to-Speech entity, so that a reload of
+    the integration while a run speaks does not make what a tool of the
+    agent says next count as the run's reply;
+  - a stream that fails in the middle of an MPEG frame, a sample or a wav
+    header ends the times with `a stream failed`, as any other failed
+    stream, and no longer with `the audio ends inside an MPEG frame` (or
+    inside a sample, or inside its wav header). An MPEG frame counts only
+    once all of it has come, so `audio` no longer counts a frame that was
+    cut off, after a failure or an early end;
+  - half of a UTF-16 surrogate pair in Soniox's times is no character: it
+    ends the times with `a timestamp that is not for one character`, as any
+    other such timestamp. Before, it passed, and the `times` message that
+    carried it could not be sent, since it is no UTF-8, with only a debug
+    line in the log.
+
 ## 0.3.1-mirror657.5 (2026-12-15)
 
 > Fork release of [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox),
