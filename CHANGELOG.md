@@ -28,6 +28,13 @@
     carried it could not be sent, since it is no UTF-8, with only a debug
     line in the log.
 
+### Known
+
+- Reply timings over MQTT: a pipeline run's first request counts as its
+  reply only while the option is on. When the option is switched on while a
+  run's reply plays, what a tool of the agent says next in that run is taken
+  for the run's reply.
+
 ## 0.3.1-mirror657.5 (2026-12-15)
 
 > Fork release of [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox),

@@ -170,8 +170,11 @@ changes five things.
     through this entity in the reply's conversation at the moment the reply
     starts. Only the run's first request is its reply: what a tool of the
     agent has spoken meanwhile, such as `tts.speak` or an announcement on
-    another device, gets `null`. When Home Assistant's pipeline runs look
-    different from what the integration knows, the log says so once.
+    another device, gets `null`. A known gap: a run's first request counts as
+    its reply only while this option is on, so when the option is switched on
+    while a run's reply plays, what a tool says next in that run is taken for
+    the run's reply. When Home Assistant's pipeline runs look different from
+    what the integration knows, the log says so once.
   - An `end` follows the `start` when the reply ends, also when it fails or is
     cancelled, and, as far as MQTT still works then, when the integration is
     unloaded or reloaded or Home Assistant stops. Any message can be lost
