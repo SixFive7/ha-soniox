@@ -31,9 +31,9 @@
 ### Known
 
 - Reply timings over MQTT: a pipeline run's first request counts as its
-  reply only while the option is on. When the option is switched on while a
-  run's reply plays, what a tool of the agent says next in that run is taken
-  for the run's reply.
+  reply only while reply timings are active (option on, MQTT set up, model
+  `tts-rt-v2`). When they become active while a run's reply plays, what a
+  tool of the agent says next in that run is taken for the run's reply.
 
 ## 0.3.1-mirror657.5 (2026-12-15)
 
