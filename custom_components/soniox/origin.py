@@ -18,17 +18,15 @@ from collections import deque
 from collections.abc import Collection
 
 from homeassistant.core import HomeAssistant
-from homeassistant.util.hass_dict import HassKey
-
-from .const import DOMAIN
 
 # How many runs that asked for their own reply are remembered. Home Assistant
 # keeps the events of the last 10 runs of each pipeline, and a run counts only
 # while it speaks.
 CLAIMED_RUNS = 32
 # Kept by Home Assistant, not by an entity: a reload of the entry makes a new
-# entity while a run may still be speaking.
-_CLAIMED_RUNS: HassKey[deque[tuple[str, str]]] = HassKey(f"{DOMAIN}_claimed_runs")
+# entity while a run may still be speaking. A plain key, since HassKey is one of
+# Home Assistant's inner parts, which this file imports only where it uses them.
+_CLAIMED_RUNS = "soniox_claimed_runs"
 
 
 class UnknownOrigin(Exception):
@@ -111,7 +109,10 @@ def speaking_satellite(hass: HomeAssistant, wanted: Collection[str]) -> str | No
 
 def claimed_runs(hass: HomeAssistant) -> deque[tuple[str, str]]:
     """Return the pipeline runs that asked for their own reply."""
-    return hass.data.setdefault(_CLAIMED_RUNS, deque(maxlen=CLAIMED_RUNS))
+    runs: deque[tuple[str, str]] = hass.data.setdefault(
+        _CLAIMED_RUNS, deque(maxlen=CLAIMED_RUNS)
+    )
+    return runs
 
 
 def replying_satellite(
