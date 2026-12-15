@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.3.1-mirror657.4 (2026-12-15)
+
+> Fork release of [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox),
+> branch `mirror657`, on top of `0.3.1-mirror657.3`.
+
+### Added
+
+- A warning in Home Assistant's log when a spoken reply may have been cut
+  short. When Soniox has spoken all the text of a stream, it ends the stream
+  with `audio_end`. Any other end can leave part of the reply unspoken, and
+  until now it left no trace above debug level, while all the voice device
+  noticed was that the audio stopped. There is now a warning when:
+  - a stream of the reply ends with an error: an error from Soniox, also the
+    one Soniox sends when a stream reaches its limit of two minutes of audio,
+    or a lost connection. The warning names the error;
+  - Soniox retires a stream with a request time-out (408) after the stream
+    had spoken. Text that went to that stream may be unspoken, and it is not
+    sent again, because what was already spoken would then be heard twice. A
+    stream that Soniox retires before it spoke still logs only a debug line,
+    since its text is sent again on a new stream;
+  - Soniox ends a stream with `terminated` before `audio_end`, while that
+    stream had received text. A stream that got no text had nothing to lose
+    and gives no warning;
+  - a request fails, for example when Soniox retires the same text twice
+    before any of it was spoken. The warning names the reason.
+- No warning holds the text of the reply. The first three tell how far the
+  stream got, in sizes and flags only: the bytes of audio received, the
+  characters of text sent and whether `text_end` was sent, plus Soniox's
+  `request_id` when Soniox sent one.
+- Only the log changes: with the same options Soniox gets the same requests
+  as from `0.3.1-mirror657.3`.
+
 ## 0.3.1-mirror657.3 (2026-12-13)
 
 > Fork release of [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox),
