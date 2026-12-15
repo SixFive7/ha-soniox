@@ -1,10 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.1-mirror657.6 (2026-12-15)
 
-> On the branch `mirror657` of
-> [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox), after
-> `0.3.1-mirror657.5`.
+> Fork release of [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox),
+> branch `mirror657`, on top of `0.3.1-mirror657.5`.
 
 ### Fixed
 
