@@ -33,6 +33,7 @@ from custom_components.soniox.const import (
     CONF_STT_MQTT_LIVE_WORDS,
     CONF_STT_WAKE_WORD_GUARD,
     CONF_TTS_MODEL,
+    CONF_TTS_MQTT_REPLY_TIMINGS,
     CONF_TTS_REDUCE_SILENCE,
     CONF_TTS_SPEED,
     CONF_TTS_VOICE,
@@ -79,6 +80,7 @@ SETTINGS = [
         "on",
     ),
     ("switch", CONF_STT_MQTT_LIVE_WORDS, "Live words", "off"),
+    ("switch", CONF_TTS_MQTT_REPLY_TIMINGS, "Reply timings", "off"),
 ]
 
 # domain, option, service, data, value to be saved, state to be shown
@@ -107,6 +109,7 @@ CHANGES = [
     ("number", CONF_STT_MAX_COMMAND_SECONDS, "set_value", {"value": 20}, 20, "20"),
     ("switch", CONF_STT_WAKE_WORD_GUARD, "turn_off", {}, False, "off"),
     ("switch", CONF_STT_MQTT_LIVE_WORDS, "turn_on", {}, True, "on"),
+    ("switch", CONF_TTS_MQTT_REPLY_TIMINGS, "turn_on", {}, True, "on"),
 ]
 
 
@@ -159,7 +162,7 @@ async def test_each_setting_is_a_config_entity_on_the_soniox_device(
 
 
 async def test_nothing_else_is_added(hass, mock_catalog):
-    """The ten settings and the three speech entities, on one device."""
+    """The eleven settings and the three speech entities, on one device."""
     entry = await load_entry(hass, mock_catalog)
 
     entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)

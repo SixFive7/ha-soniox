@@ -1,0 +1,398 @@
+{
+  "about": "One reply of Soniox's TTS WebSocket with return_timestamps, as it came on 2026-12-15 (EU, tts-rt-v2, language nl, voice Dominic, mp3, 24000 Hz, speed 1.3) for a made-up sentence. The frames are as received, without their stream_id; 'ms' is when each came after the request, and the audio is given by its size only. The audio was an ID3 tag of 44 bytes and 173 MPEG-2 Layer III frames of 384 bytes (128 kbit/s, 24000 Hz, 576 samples each: 4.152 s), without a Xing frame. Its header bytes were not kept: the tests build each frame with 'frame_header' (MPEG-2 Layer III, 128 kbit/s, 24000 Hz, mono, no CRC) and zeros.",
+  "text": "Goedemorgen! Om 14:30 is het buiten 7 graden, dus neem een jas mee.",
+  "audio": {
+    "id3_bytes": 44,
+    "frame_header": "fff3c4c0",
+    "frame_bytes": 384,
+    "frames": 173,
+    "seconds": 4.152
+  },
+  "frames": [
+    {
+      "ms": 189,
+      "timestamps": {
+        "characters": [
+          "G",
+          "o",
+          "e",
+          "d",
+          "e",
+          "m"
+        ],
+        "character_start_times_seconds": [
+          0.111,
+          0.141,
+          0.196,
+          0.226,
+          0.282,
+          0.312
+        ],
+        "character_end_times_seconds": [
+          0.141,
+          0.171,
+          0.226,
+          0.256,
+          0.312,
+          0.342
+        ]
+      }
+    },
+    {
+      "ms": 246,
+      "timestamps": {
+        "characters": [
+          "o",
+          "r",
+          "g",
+          "e",
+          "n"
+        ],
+        "character_start_times_seconds": [
+          0.367,
+          0.387,
+          0.407,
+          0.538,
+          0.568
+        ],
+        "character_end_times_seconds": [
+          0.387,
+          0.407,
+          0.427,
+          0.568,
+          0.598
+        ]
+      },
+      "audio_bytes": 8492
+    },
+    {
+      "ms": 472,
+      "timestamps": {
+        "characters": [
+          "!"
+        ],
+        "character_start_times_seconds": [
+          0.623
+        ],
+        "character_end_times_seconds": [
+          0.683
+        ]
+      },
+      "audio_bytes": 4224
+    },
+    {
+      "ms": 703,
+      "timestamps": {
+        "characters": [
+          " ",
+          "O",
+          "m"
+        ],
+        "character_start_times_seconds": [
+          1.05,
+          1.07,
+          1.09
+        ],
+        "character_end_times_seconds": [
+          1.07,
+          1.09,
+          1.11
+        ]
+      },
+      "audio_bytes": 4224
+    },
+    {
+      "ms": 886,
+      "timestamps": {
+        "characters": [
+          " ",
+          "1"
+        ],
+        "character_start_times_seconds": [
+          1.306,
+          1.336
+        ],
+        "character_end_times_seconds": [
+          1.336,
+          1.366
+        ]
+      },
+      "audio_bytes": 3840
+    },
+    {
+      "ms": 1100,
+      "timestamps": {
+        "characters": [
+          "4",
+          ":"
+        ],
+        "character_start_times_seconds": [
+          1.391,
+          1.562
+        ],
+        "character_end_times_seconds": [
+          1.451,
+          1.622
+        ]
+      },
+      "audio_bytes": 4224
+    },
+    {
+      "ms": 1313,
+      "timestamps": {
+        "characters": [
+          "3",
+          "0"
+        ],
+        "character_start_times_seconds": [
+          1.647,
+          1.732
+        ],
+        "character_end_times_seconds": [
+          1.707,
+          1.792
+        ]
+      },
+      "audio_bytes": 4224
+    },
+    {
+      "ms": 1539,
+      "timestamps": {
+        "characters": [
+          " ",
+          "i",
+          "s",
+          " ",
+          "h",
+          "e",
+          "t"
+        ],
+        "character_start_times_seconds": [
+          1.903,
+          1.923,
+          1.943,
+          1.988,
+          2.003,
+          2.018,
+          2.033
+        ],
+        "character_end_times_seconds": [
+          1.923,
+          1.943,
+          1.963,
+          2.003,
+          2.018,
+          2.033,
+          2.048
+        ]
+      },
+      "audio_bytes": 3840
+    },
+    {
+      "ms": 1753,
+      "timestamps": {
+        "characters": [
+          " ",
+          "b",
+          "u",
+          "i",
+          "t",
+          "e",
+          "n"
+        ],
+        "character_start_times_seconds": [
+          2.159,
+          2.179,
+          2.199,
+          2.33,
+          2.345,
+          2.36,
+          2.375
+        ],
+        "character_end_times_seconds": [
+          2.179,
+          2.199,
+          2.219,
+          2.345,
+          2.36,
+          2.375,
+          2.39
+        ]
+      },
+      "audio_bytes": 4224
+    },
+    {
+      "ms": 1953,
+      "timestamps": {
+        "characters": [
+          " ",
+          "7"
+        ],
+        "character_start_times_seconds": [
+          2.586,
+          2.616
+        ],
+        "character_end_times_seconds": [
+          2.616,
+          2.646
+        ]
+      },
+      "audio_bytes": 4224
+    },
+    {
+      "ms": 2182,
+      "timestamps": {
+        "characters": [
+          " ",
+          "g",
+          "r",
+          "a",
+          "d"
+        ],
+        "character_start_times_seconds": [
+          2.842,
+          2.854,
+          2.866,
+          2.878,
+          2.89
+        ],
+        "character_end_times_seconds": [
+          2.854,
+          2.866,
+          2.878,
+          2.89,
+          2.902
+        ]
+      },
+      "audio_bytes": 3840
+    },
+    {
+      "ms": 2380,
+      "timestamps": {
+        "characters": [
+          "e",
+          "n",
+          ","
+        ],
+        "character_start_times_seconds": [
+          3.012,
+          3.032,
+          3.052
+        ],
+        "character_end_times_seconds": [
+          3.032,
+          3.052,
+          3.072
+        ]
+      },
+      "audio_bytes": 4224
+    },
+    {
+      "ms": 2593,
+      "timestamps": {
+        "characters": [
+          " ",
+          "d",
+          "u",
+          "s"
+        ],
+        "character_start_times_seconds": [
+          3.183,
+          3.213,
+          3.268,
+          3.298
+        ],
+        "character_end_times_seconds": [
+          3.213,
+          3.243,
+          3.298,
+          3.328
+        ]
+      },
+      "audio_bytes": 4224
+    },
+    {
+      "ms": 2811,
+      "timestamps": {
+        "characters": [
+          " ",
+          "n",
+          "e",
+          "e",
+          "m",
+          " ",
+          "e",
+          "e",
+          "n"
+        ],
+        "character_start_times_seconds": [
+          3.439,
+          3.459,
+          3.479,
+          3.479,
+          3.479,
+          3.61,
+          3.625,
+          3.64,
+          3.655
+        ],
+        "character_end_times_seconds": [
+          3.459,
+          3.479,
+          3.499,
+          3.499,
+          3.499,
+          3.625,
+          3.64,
+          3.655,
+          3.67
+        ]
+      },
+      "audio_bytes": 3840
+    },
+    {
+      "ms": 3030,
+      "audio_end": true,
+      "timestamps": {
+        "characters": [
+          " ",
+          "j",
+          "a",
+          "s",
+          " ",
+          "m",
+          "e",
+          "e",
+          "."
+        ],
+        "character_start_times_seconds": [
+          3.695,
+          3.71,
+          3.725,
+          3.74,
+          3.866,
+          3.886,
+          3.906,
+          3.951,
+          3.981
+        ],
+        "character_end_times_seconds": [
+          3.71,
+          3.725,
+          3.74,
+          3.755,
+          3.886,
+          3.906,
+          3.926,
+          3.981,
+          4.011
+        ]
+      },
+      "audio_bytes": 8832
+    },
+    {
+      "ms": 3041,
+      "terminated": true
+    }
+  ]
+}

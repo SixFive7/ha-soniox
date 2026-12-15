@@ -17,7 +17,7 @@
 [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox) is a fork of
 [TomGrozev/ha-soniox](https://github.com/TomGrozev/ha-soniox) 0.3.1, the
 upstream that the rest of this README describes. Its `mirror657` branch
-changes four things.
+changes five things.
 
 **1. Soniox alone decides when you have finished speaking.**
 
@@ -73,8 +73,9 @@ changes four things.
     hangs never delays or fails the voice turn.
   - Every client that the broker lets subscribe to the topic can read the
     words. To keep those of phones, browsers and other rooms away from it,
-    choose the satellites of the display in *Live words only from these voice
-    devices*: for anybody else nothing goes out, not even that somebody speaks.
+    choose the satellites of the display in *Live words and reply timings
+    only for these voice devices*: for anybody else nothing goes out, not even
+    that somebody speaks.
     Home Assistant does not tell a speech-to-text entity who speaks, so this
     looks at inner parts of Home Assistant. When a new version changes those,
     nothing is published and the log says why. The same happens to a satellite
@@ -86,7 +87,7 @@ changes four things.
 - **Why:** only an administrator can open the **Configure** screen, and every
   change on it reloaded the integration, which took the speech entities away
   for a moment and cut off a reply that was being spoken.
-- **What:** ten settings are also entities on the integration's device. Every
+- **What:** eleven settings are also entities on the integration's device. Every
   user who may control entities can set them, for example on a panel beside a
   voice satellite, and so can an automation:
 
@@ -102,6 +103,7 @@ changes four things.
   | *Identify the spoken language* (switch) | on, off | the next turn |
   | *Keep listening after a wake-word leftover* (switch) | on, off | the next turn |
   | *Live words* (switch) | on, off | the next turn |
+  | *Reply timings* (switch) | on, off | the next reply |
 
   - The screen and the entities show the same values, whichever side changed
     them. A turn or a reply that is running keeps the values it started with.
@@ -131,8 +133,77 @@ changes four things.
   custom repository instead of the upstream URL. HACS installs a release or the
   default branch.
 
-See [CHANGELOG.md](CHANGELOG.md) (`0.3.1-mirror657.1` to `0.3.1-mirror657.3`)
-for the details.
+**5. The times of a spoken reply can go out over MQTT while it plays.**
+
+- **Why:** a display beside a voice satellite may want to light up the words
+  of a reply as they are spoken. Home Assistant hands over the text of the
+  reply, but not when each word sounds.
+- **What:** with *Publish reply timings over MQTT* on (off by default), the
+  Text-to-Speech entity asks Soniox, for each reply it speaks, when each
+  character starts and ends in the audio (`return_timestamps`), and publishes
+  that through Home Assistant's own MQTT integration, on the topic set in
+  *MQTT topic for the reply timings* (default `soniox/reply`). Each reply
+  publishes JSON messages like these:
+
+  ```json
+  {"type": "start", "id": "3f9c2a1b", "seq": 0, "entity_id": "tts.soniox_text_to_speech", "satellite": "assist_satellite.example", "language": "nl", "voice": "Dominic", "format": "mp3"}
+  {"type": "times", "id": "3f9c2a1b", "seq": 1, "from": 0, "chars": "Goed", "start": [0.111, 0.141, 0.196, 0.226], "end": [0.141, 0.171, 0.226, 0.256]}
+  {"type": "end", "id": "3f9c2a1b", "seq": 9, "complete": true, "reason": "finished", "audio": 4.152, "streams": 1, "chars": 67}
+  ```
+
+  - The times are seconds on one clock per reply: 0 is the first sample of
+    the reply's audio as the integration hands it to Home Assistant. A long
+    reply can take several Soniox streams, whose audio is joined into one; each
+    stream's times are moved by the length of the audio before it, counted from
+    the audio itself (MPEG frames for `mp3`, samples for `wav` and
+    `pcm_s16le`). When the voice device starts to play is not in the messages.
+  - A `times` message carries the characters that follow those of the messages
+    before it, as Soniox spells them, with one start and one end per
+    character. `from` is the index of its first character in the reply. A
+    `times` message goes out at most every 100 ms; what arrives within those
+    100 ms goes out with the next one. A start never goes back; two characters
+    may share one.
+  - `satellite` is the Assist satellite whose pipeline run the reply answers,
+    or `null` when there is none, as for a browser, or when Home Assistant does
+    not show it. Home Assistant does not tell a text-to-speech entity for
+    which device it speaks, so the integration looks for the run that speaks
+    through this entity in the reply's conversation at the moment the reply
+    starts. Only the run's first request is its reply: what a tool of the
+    agent has spoken meanwhile, such as `tts.speak` or an announcement on
+    another device, gets `null`. When Home Assistant's pipeline runs look
+    different from what the integration knows, the log says so once.
+  - An `end` follows the `start` when the reply ends, also when it fails or is
+    cancelled, and, as far as MQTT still works then, when the integration is
+    unloaded or reloaded or Home Assistant stops. Any message can be lost
+    (QoS 0), so a receiver must not wait for the `end`. `complete` is true
+    only when all of the reply sounded and every time could be put on the
+    clock. Otherwise `reason` says what went wrong, in a few fixed words such
+    as `cancelled`, `failed`, `unloaded` or `error`, never with text of the
+    reply, of Soniox or of an error; when the clock itself cannot be trusted
+    any more (audio that cannot be counted, or times that go back or run past
+    their audio) no more times go out and the `end` follows at once. `audio`
+    is the length of the audio counted, in seconds, up to and with the stream
+    that was playing when the reply ended, `streams` the number of Soniox
+    streams that sounded and `chars` the number of characters published.
+  - `id` is random for each reply, and `seq` counts its messages from 0.
+  - Only with Soniox's model `tts-rt-v2`, the one tried; with another model
+    Soniox is not asked for the times, nothing is published and the log says
+    so once. Only for `mp3`, `wav` and `pcm_s16le`; for another format Soniox
+    is not asked for the times and nothing is published. Neither for a reply
+    that Home Assistant plays from its cache, since that reply never reaches
+    the integration.
+  - The messages are sent with QoS 0 and without the retain flag. They carry
+    text only, never audio. Nothing is published while MQTT is not set up, and
+    then Soniox gets the same requests as without this option. A broker that
+    fails or hangs never delays or fails the reply.
+  - Every client that the broker lets subscribe to the topic can read the
+    replies. *Live words and reply timings only for these voice devices*
+    applies here too: with satellites chosen, only their replies are
+    published, and nothing at all for a reply whose device Home Assistant does
+    not show.
+
+See [CHANGELOG.md](CHANGELOG.md) (`0.3.1-mirror657.1` to `0.3.1-mirror657.4`,
+and Unreleased) for the details.
 
 ---
 
@@ -242,7 +313,7 @@ defaults:
 | Keep listening after a wake-word leftover | on | While Soniox ends the turn, an endpoint after one short word that ends within the first 1.5 s (often the tail of the wake word) does not end the turn. If nothing more is said within the endpoint max delay, the turn ends with that word. One word that answers a question of the assistant ends the turn at once; it counts as an answer when the assistant's last words in the conversation, at most five minutes ago, end in a question mark. |
 | Send home names to Soniox | off | Sends exposed entity names, aliases, area and floor names as context terms. Because it sends home data to Soniox, it stays off until you enable it. |
 | Publish live words over MQTT | off | Realtime STT. While the user speaks, publishes the words Soniox hears so far through Home Assistant's MQTT integration (format in the fork section above). Text only, QoS 0, not retained. Every client allowed to subscribe to the topic can read the words. |
-| Live words only from these voice devices | *(everybody)* | The Assist satellites whose words may be published. For every other satellite, browser or phone, and for a command whose origin Home Assistant does not show, nothing goes out at all. |
+| Live words and reply timings only for these voice devices | *(everybody)* | The Assist satellites whose words and replies may be published. For every other satellite, browser or phone, and for a command or reply whose device Home Assistant does not show, nothing goes out at all. |
 | MQTT topic for the live words | `soniox/live` | The topic of those messages. It may not contain the wildcards `+` and `#` or start with `$`. An empty field saves `soniox/live`. |
 | TTS model | `tts-rt-v2` | Soniox real-time TTS model. |
 | Default TTS voice | `Maya` | Any voice from the Soniox catalog (see below). |
@@ -251,9 +322,11 @@ defaults:
 | TTS sample rate | `24000` | Used only for raw/wav formats. |
 | Default speaking speed | `1.0` | Shown only for models that support speed adjustment. |
 | Shorter pauses between the words | off | Soniox's `reduce_silence`. Shown only for models that support it. |
+| Publish reply timings over MQTT | off | Streaming TTS. While a reply is spoken, publishes when each character sounds through Home Assistant's MQTT integration (format in the fork section above). With the model `tts-rt-v2`, for `mp3`, `wav` and `pcm_s16le` only. Text only, QoS 0, not retained. Every client allowed to subscribe to the topic can read the replies. |
+| MQTT topic for the reply timings | `soniox/reply` | The topic of those messages, with the same rules as the topic of the live words, and not the same topic. An empty field saves `soniox/reply`. |
 | STT end-of-speech sensitivity | `0` | -1 to 1. How easily Soniox takes a pause for the end of what you say: higher ends the turn sooner, below 0 waits longer. Soniox advises against a value below 0 while the latency adjustment level is above 0. |
 
-Ten of these are also entities, see the fork section above.
+Eleven of these are also entities, see the fork section above.
 
 Per-service-call overrides:
 
@@ -310,7 +383,13 @@ streaming TTS reply that ends early at a sentence boundary logs
 `text paused at a sentence end; text_end on stream …`, and the
 `first audio frame … after first text` line shows how long the first audio
 took to arrive. When MQTT refuses a live-words message, the session logs
-`Soniox live words not published on …` once, at debug level. If Soniox is
+`Soniox live words not published on …` once, at debug level, and a reply
+logs `Soniox reply timings not published on …` in the same way. A reply
+without a satellite under *Live words and reply timings only for these voice
+devices* logs `Soniox reply timings: Home Assistant does not show for which
+voice device this reply is: …` with the reason, at debug level; a warning
+says once when Home Assistant's pipeline runs look different, or when the
+model is not known to give the times. If Soniox is
 unreachable at startup, setup asks Home Assistant to retry automatically; if
 Soniox rejects the stored API key (401),
 the integration starts a reauthentication flow so you can enter a new key

@@ -54,6 +54,7 @@ from .const import (
 
 if TYPE_CHECKING:
     from . import SonioxConfigEntry
+    from .reply_timings import ReplyTimings, StreamTimes
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -117,6 +118,8 @@ class _Stream:
     text_end_sent: bool = False
     # Soniox's request_id of an error frame, which Soniox support asks for.
     request_id: str | None = None
+    # The reply's timings of this stream, when they are published.
+    times: StreamTimes | None = None
 
     def finish(self, error: str | None = None) -> None:
         """Terminate the stream (cleanly or with an error for its consumer)."""
@@ -133,9 +136,25 @@ class _Stream:
                     error,
                     self.progress(),
                 )
+        if self.times is not None:
+            self.times.finish(spoken=self.spoken(), failed=self.error is not None)
         self.queue.put_nowait(None)
         if self.on_finish is not None:
             self.on_finish()
+
+    def spoken(self) -> bool | None:
+        """Whether all text sent to this ended stream sounded, as far as known.
+
+        None: Soniox retired it before any audio; the pump then sends its text
+        to a new stream (``_open_next_segment``), unless the request ends.
+        """
+        if self.error is not None:
+            return False
+        if self.audio_end or not self.chars_sent:
+            return True
+        if self.retired and not self.had_audio:
+            return None
+        return False
 
     def progress(self) -> str:
         """How far this stream got, for a warning: sizes and flags, no text."""
@@ -279,11 +298,19 @@ class _TTSConnection:
                 payload.get("request_id"),
             )
             return
+        # A frame can carry times without audio, and the last one carries times
+        # with its audio_end: they count before audio_end ends the stream.
+        if (timestamps := payload.get("timestamps")) is not None:
+            for stream in self._targets(stream_id):
+                if stream.times is not None:
+                    stream.times.timestamps(timestamps)
         if audio_b64 := payload.get("audio"):
             audio = base64.b64decode(audio_b64)
             for stream in self._targets(stream_id):
                 stream.had_audio = True
                 stream.audio_bytes += len(audio)
+                if stream.times is not None:
+                    stream.times.audio(audio)
                 stream.queue.put_nowait(audio)
         if payload.get("audio_end"):
             for stream in self._targets(stream_id):
@@ -455,11 +482,13 @@ class _RequestSession:
         options: dict[str, Any],
         *,
         started: float,
+        timings: ReplyTimings | None = None,
     ) -> None:
         self._pool = pool
         self._conn = conn
         self._options = options
         self._started = started
+        self._timings = timings
         self._warm = conn.warm
         self._joiner = StreamJoiner(options.get("audio_format", ""))
         self._output: asyncio.Queue[_Segment | None] = asyncio.Queue()
@@ -685,6 +714,9 @@ class _RequestSession:
         stream_id = uuid.uuid4().hex
         stream = _Stream(stream_id)
         stream.on_finish = self._changed.set
+        if self._timings is not None:
+            # In the order of the segments, which is that of the joined audio.
+            stream.times = self._timings.stream()
         conn._streams[stream_id] = stream
         seg = _Segment(conn=conn, stream=stream)
         self._segments.append(seg)
@@ -693,6 +725,8 @@ class _RequestSession:
         except Exception:
             conn._streams.pop(stream_id, None)
             self._segments.remove(seg)
+            if stream.times is not None:
+                stream.times.finish(spoken=False, failed=True)
             raise
         self._current = seg
         await self._output.put(seg)
@@ -740,6 +774,8 @@ class _RequestSession:
         seg = await self._open_segment()
         if replay and old is not None:
             seg.replayed = True
+            if old.stream.times is not None:
+                old.stream.times.replayed()
             _LOGGER.debug(
                 "Soniox TTS replaying %d text chunk(s) onto stream %s",
                 len(old.sent_text),
@@ -805,7 +841,11 @@ class SonioxTTSPool:
         self._warm_task = asyncio.create_task(self._run_warm_up())
 
     async def stream(
-        self, *, options: dict[str, Any], message_gen: AsyncIterable[str]
+        self,
+        *,
+        options: dict[str, Any],
+        message_gen: AsyncIterable[str],
+        timings: ReplyTimings | None = None,
     ) -> AsyncGenerator[bytes]:
         """Synthesize message_gen on the warm conn or a fresh borrowed one.
 
@@ -813,11 +853,13 @@ class SonioxTTSPool:
         warm + request, issue #8 AC2) or dials a borrowed conn that closes
         after the request. The pre-emptive segment opens immediately (before
         any text exists); later segments are opened as text resumes after a
-        Soniox retirement, all joined into one byte stream.
+        Soniox retirement, all joined into one byte stream. With ``timings``,
+        each segment's character times and audio go to the reply's clock; the
+        caller asked Soniox for the times in ``options`` and ends ``timings``.
         """
         started = time.monotonic()
         conn = await self._claim()
-        session = _RequestSession(self, conn, options, started=started)
+        session = _RequestSession(self, conn, options, started=started, timings=timings)
         try:
             await session.open_first()
         except Exception as err:  # noqa: BLE001 — dead socket at config time

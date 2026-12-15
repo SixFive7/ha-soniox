@@ -1,5 +1,56 @@
 # Changelog
 
+## Unreleased
+
+> On the branch `mirror657` of
+> [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox), after
+> `0.3.1-mirror657.4`.
+
+### Added
+
+- Reply timings over MQTT: while the Text-to-Speech entity speaks a reply, it
+  can publish when each character of the reply sounds, so that a display
+  beside a voice satellite can light up the words as they are spoken. Off by
+  default; see the fork section of the README for the messages.
+  - *Publish reply timings over MQTT* (off) and *MQTT topic for the reply
+    timings* (`soniox/reply`) on the **Configure** screen, and a *Reply
+    timings* switch among the setting entities. A change counts from the next
+    reply, without a reload. The form refuses the topic of the live words for
+    the reply timings.
+  - With it on and MQTT set up, every stream of a reply asks Soniox for
+    `return_timestamps`, but only with the model `tts-rt-v2`, the one tried:
+    another model might refuse such a request, so with another model nothing
+    is asked or published, and the log says so once. Soniox's times count
+    from the start of each stream; the integration puts them on one clock for
+    the whole reply, whose audio can be joined from several streams, by
+    counting the audio of each stream itself: its MPEG frames for `mp3`, its
+    samples for `wav` and `pcm_s16le`. An ID3 tag is no audio, nor is a Xing
+    or Info frame that opens the reply; one that opens a later stream plays
+    in the joined audio and counts. Soniox sends times also in frames without
+    audio, and in the frame that ends a stream; both count.
+  - Each reply publishes a `start` with the voice device the reply is for,
+    `times` messages at most every 100 ms, and an `end`, which says whether
+    every character was put on the clock and, in fixed words, why not. The
+    `end` also goes out, as far as MQTT still works, when the integration is
+    unloaded or Home Assistant stops in the middle of a reply; a receiver must
+    not wait for it. Text only, QoS 0, not retained, from a task of its own,
+    so that a slow broker or a strange frame never delays or fails the reply.
+  - The choice of voice devices of the live words now applies to the replies
+    too, and is called *Live words and reply timings only for these voice
+    devices*. Home Assistant does not tell a text-to-speech entity for which
+    device it speaks; the integration takes the satellite of the pipeline run
+    that speaks through the entity in the reply's conversation at the moment
+    the reply starts. Only the run's first request counts as its reply, so
+    that what a tool of the agent has spoken meanwhile, such as `tts.speak` or
+    an announcement on another device, is not taken for it. When that is not
+    clear it publishes `null`, or nothing at all while voice devices are
+    chosen, and a warning says once when Home Assistant's pipeline runs look
+    different from what the integration knows.
+  - For another audio format or model, without MQTT, for a reply to a device
+    that is not chosen, and with the option off, Soniox gets the same
+    requests as before. A reply that Home Assistant plays from its cache
+    publishes nothing.
+
 ## 0.3.1-mirror657.4 (2026-12-15)
 
 > Fork release of [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox),

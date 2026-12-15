@@ -46,6 +46,8 @@ from custom_components.soniox.const import (
     CONF_TTS_AUDIO_FORMAT,
     CONF_TTS_LANGUAGE,
     CONF_TTS_MODEL,
+    CONF_TTS_MQTT_REPLY_TIMINGS,
+    CONF_TTS_MQTT_REPLY_TOPIC,
     CONF_TTS_REDUCE_SILENCE,
     CONF_TTS_SAMPLE_RATE,
     CONF_TTS_SPEED,
@@ -94,6 +96,8 @@ OPTIONS = {
     CONF_TTS_SAMPLE_RATE: (48000, False),
     CONF_TTS_SPEED: (1.1, False),
     CONF_TTS_REDUCE_SILENCE: (True, False),
+    CONF_TTS_MQTT_REPLY_TIMINGS: (True, False),
+    CONF_TTS_MQTT_REPLY_TOPIC: ("display/reply", False),
 }
 
 

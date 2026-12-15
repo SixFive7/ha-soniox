@@ -39,12 +39,20 @@ DEFAULT_STT_WAKE_WORD_GUARD: Final = True
 # broker, where every client allowed to subscribe can read it.
 CONF_STT_MQTT_LIVE_WORDS: Final = "stt_mqtt_live_words"
 DEFAULT_STT_MQTT_LIVE_WORDS: Final = False
-# The Assist satellites whose words may be published. Empty: everybody's. Once
-# one is chosen, a request whose origin cannot be told publishes nothing either.
+# The Assist satellites whose words, and the timings of the replies to them, may
+# be published. Empty: everybody's. Once one is chosen, a request whose origin
+# cannot be told publishes nothing either.
 CONF_STT_MQTT_SATELLITES: Final = "stt_mqtt_satellites"
 DEFAULT_STT_MQTT_SATELLITES: Final[tuple[str, ...]] = ()
 CONF_STT_MQTT_TOPIC: Final = "stt_mqtt_topic"
 DEFAULT_STT_MQTT_TOPIC: Final = "soniox/live"
+# Publish when each character of a spoken reply sounds, over Home Assistant's
+# MQTT integration, so a display can follow the reply while it plays. Off by
+# default: it sends the reply's text to the broker. On its own topic.
+CONF_TTS_MQTT_REPLY_TIMINGS: Final = "tts_mqtt_reply_timings"
+DEFAULT_TTS_MQTT_REPLY_TIMINGS: Final = False
+CONF_TTS_MQTT_REPLY_TOPIC: Final = "tts_mqtt_reply_topic"
+DEFAULT_TTS_MQTT_REPLY_TOPIC: Final = "soniox/reply"
 CONF_TTS_MODEL: Final = "tts_model"
 CONF_TTS_VOICE: Final = "tts_voice"
 CONF_TTS_LANGUAGE: Final = "tts_language"

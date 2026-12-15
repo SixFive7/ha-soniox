@@ -1,4 +1,9 @@
 {
+  "options": {
+    "error": {
+      "same_topic": "Kies een ander MQTT-topic dan dat van de live woorden: een ontvanger houdt de twee uit elkaar aan hun topic."
+    }
+  },
   "entity": {
     "number": {
       "tts_speed": {
@@ -39,6 +44,9 @@
       },
       "stt_mqtt_live_words": {
         "name": "Live woorden"
+      },
+      "tts_mqtt_reply_timings": {
+        "name": "Antwoordtijden"
       }
     }
   }

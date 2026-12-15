@@ -57,6 +57,8 @@ from .const import (
     CONF_TTS_AUDIO_FORMAT,
     CONF_TTS_LANGUAGE,
     CONF_TTS_MODEL,
+    CONF_TTS_MQTT_REPLY_TIMINGS,
+    CONF_TTS_MQTT_REPLY_TOPIC,
     CONF_TTS_REDUCE_SILENCE,
     CONF_TTS_SAMPLE_RATE,
     CONF_TTS_SPEED,
@@ -79,6 +81,8 @@ from .const import (
     DEFAULT_TTS_AUDIO_FORMAT,
     DEFAULT_TTS_LANGUAGE,
     DEFAULT_TTS_MODEL,
+    DEFAULT_TTS_MQTT_REPLY_TIMINGS,
+    DEFAULT_TTS_MQTT_REPLY_TOPIC,
     DEFAULT_TTS_REDUCE_SILENCE,
     DEFAULT_TTS_SAMPLE_RATE,
     DEFAULT_TTS_SPEED,
@@ -359,23 +363,45 @@ class SonioxOptionsFlow(OptionsFlow):
             for key, shown in opened_with.items():
                 if key in saved and user_input.get(key) == shown:
                     user_input[key] = opened_with[key] = saved[key]
-            # A form without the live-words fields keeps the saved values; an
-            # empty topic means the default one.
-            live_words = user_input.get(CONF_STT_MQTT_LIVE_WORDS)
-            if live_words is None:
-                live_words = saved.get(
-                    CONF_STT_MQTT_LIVE_WORDS, DEFAULT_STT_MQTT_LIVE_WORDS
-                )
-            topic = user_input.get(CONF_STT_MQTT_TOPIC)
-            if topic is None:
-                topic = saved.get(CONF_STT_MQTT_TOPIC, DEFAULT_STT_MQTT_TOPIC)
-            topic = str(topic).strip() or DEFAULT_STT_MQTT_TOPIC
-            # A topic that MQTT refuses would silently publish nothing.
-            if not is_valid_publish_topic(topic):
-                errors[CONF_STT_MQTT_TOPIC] = "invalid_topic"
+            # A form without the fields of the live words or the reply timings
+            # keeps the saved values; an empty topic means the default one.
+            published: dict[str, Any] = {}
+            for switch, switch_default, topic_key, topic_default in (
+                (
+                    CONF_STT_MQTT_LIVE_WORDS,
+                    DEFAULT_STT_MQTT_LIVE_WORDS,
+                    CONF_STT_MQTT_TOPIC,
+                    DEFAULT_STT_MQTT_TOPIC,
+                ),
+                (
+                    CONF_TTS_MQTT_REPLY_TIMINGS,
+                    DEFAULT_TTS_MQTT_REPLY_TIMINGS,
+                    CONF_TTS_MQTT_REPLY_TOPIC,
+                    DEFAULT_TTS_MQTT_REPLY_TOPIC,
+                ),
+            ):
+                on = user_input.get(switch)
+                if on is None:
+                    on = saved.get(switch, switch_default)
+                topic = user_input.get(topic_key)
+                if topic is None:
+                    topic = saved.get(topic_key, topic_default)
+                topic = str(topic).strip() or topic_default
+                # A topic that MQTT refuses would silently publish nothing.
+                if not is_valid_publish_topic(topic):
+                    errors[topic_key] = "invalid_topic"
+                published[switch] = bool(on)
+                published[topic_key] = topic
+            # A receiver tells the live words and the reply timings apart by
+            # their topics.
+            if (
+                not errors
+                and published[CONF_TTS_MQTT_REPLY_TOPIC]
+                == published[CONF_STT_MQTT_TOPIC]
+            ):
+                errors[CONF_TTS_MQTT_REPLY_TOPIC] = "same_topic"
         if user_input is not None and not errors:
-            user_input[CONF_STT_MQTT_LIVE_WORDS] = bool(live_words)
-            user_input[CONF_STT_MQTT_TOPIC] = topic
+            user_input.update(published)
             for key, default in (
                 (CONF_TTS_SAMPLE_RATE, DEFAULT_TTS_SAMPLE_RATE),
                 (CONF_MAX_ENDPOINT_DELAY_MS, DEFAULT_MAX_ENDPOINT_DELAY_MS),
@@ -673,6 +699,20 @@ class SonioxOptionsFlow(OptionsFlow):
                     CONF_TTS_REDUCE_SILENCE, DEFAULT_TTS_REDUCE_SILENCE
                 ),
             )] = BooleanSelector()
+        # The reply timings close the speech fields; their voice devices are
+        # the ones chosen for the live words.
+        schema_fields[vol.Optional(
+            CONF_TTS_MQTT_REPLY_TIMINGS,
+            default=opts.get(
+                CONF_TTS_MQTT_REPLY_TIMINGS, DEFAULT_TTS_MQTT_REPLY_TIMINGS
+            ),
+        )] = BooleanSelector()
+        schema_fields[vol.Optional(
+            CONF_TTS_MQTT_REPLY_TOPIC,
+            default=opts.get(
+                CONF_TTS_MQTT_REPLY_TOPIC, DEFAULT_TTS_MQTT_REPLY_TOPIC
+            ),
+        )] = TextSelector()
         schema_fields[vol.Optional(
             CONF_ENDPOINT_SENSITIVITY,
             default=opts.get(

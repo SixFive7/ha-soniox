@@ -34,6 +34,8 @@ from custom_components.soniox.const import (
     CONF_TTS_AUDIO_FORMAT,
     CONF_TTS_LANGUAGE,
     CONF_TTS_MODEL,
+    CONF_TTS_MQTT_REPLY_TIMINGS,
+    CONF_TTS_MQTT_REPLY_TOPIC,
     CONF_TTS_REDUCE_SILENCE,
     CONF_TTS_SAMPLE_RATE,
     CONF_TTS_SPEED,
@@ -1185,3 +1187,122 @@ async def test_options_every_field_has_a_label(hass, mock_catalog):
         strings = json.loads((component / name).read_text(encoding="utf-8"))
         labels = strings["options"]["step"]["init"]["data"]
         assert set(_shown(result)) == set(labels)
+
+
+async def test_options_reply_timings_close_the_speech_fields(hass, aioclient_mock):
+    """Off by default, with soniox/reply, after the fields of the replies."""
+    _mock_catalog(aioclient_mock)
+    entry = _entry(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+
+    keys = [marker.schema for marker in result["data_schema"].schema]
+    assert keys[-3:] == [
+        CONF_TTS_MQTT_REPLY_TIMINGS,
+        CONF_TTS_MQTT_REPLY_TOPIC,
+        CONF_ENDPOINT_SENSITIVITY,
+    ]
+    switch_field, switch_selector = _boolean_selector(
+        result, CONF_TTS_MQTT_REPLY_TIMINGS
+    )
+    assert switch_field.default() is False
+    assert switch_selector.selector_type == "boolean"
+    topic_field, topic_selector = _selector(result, CONF_TTS_MQTT_REPLY_TOPIC)
+    assert topic_field.default() == "soniox/reply"
+    assert topic_selector.selector_type == "text"
+
+
+@pytest.mark.parametrize(
+    ("entered", "saved"),
+    [(" display/reply ", "display/reply"), ("  ", "soniox/reply")],
+    ids=["blanks", "empty"],
+)
+async def test_options_reply_timings_persist(hass, aioclient_mock, entered, saved):
+    """The switch as a bool, the topic without blanks; empty is the default."""
+    _mock_catalog(aioclient_mock)
+    entry = _entry(hass, options={CONF_TTS_MQTT_REPLY_TOPIC: "old/topic"})
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            **_BASE_FORM,
+            CONF_TTS_MQTT_REPLY_TIMINGS: True,
+            CONF_TTS_MQTT_REPLY_TOPIC: entered,
+        },
+    )
+
+    assert result["type"] == "create_entry"
+    updated = hass.config_entries.async_get_entry(entry.entry_id)
+    assert updated.options[CONF_TTS_MQTT_REPLY_TIMINGS] is True
+    assert updated.options[CONF_TTS_MQTT_REPLY_TOPIC] == saved
+    assert updated.options[CONF_STT_MQTT_TOPIC] == "soniox/live"
+
+
+async def test_options_reply_timings_reject_a_topic_mqtt_refuses(hass, aioclient_mock):
+    """As for the live words: the form comes back, and nothing is saved."""
+    _mock_catalog(aioclient_mock)
+    entry = _entry(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            **_BASE_FORM,
+            CONF_TTS_MQTT_REPLY_TIMINGS: True,
+            CONF_TTS_MQTT_REPLY_TOPIC: "soniox/#",
+        },
+    )
+
+    assert result["type"] == "form"
+    assert result["errors"] == {CONF_TTS_MQTT_REPLY_TOPIC: "invalid_topic"}
+    assert dict(hass.config_entries.async_get_entry(entry.entry_id).options) == {}
+
+
+@pytest.mark.parametrize(
+    ("live", "reply"),
+    [("soniox/live", " soniox/live "), ("display/words", "display/words")],
+    ids=["the default", "another"],
+)
+async def test_options_reply_timings_need_a_topic_of_their_own(
+    hass, aioclient_mock, live, reply
+):
+    """A receiver tells the live words and the reply timings apart by topic."""
+    _mock_catalog(aioclient_mock)
+    entry = _entry(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            **_BASE_FORM,
+            CONF_STT_MQTT_TOPIC: live,
+            CONF_TTS_MQTT_REPLY_TOPIC: reply,
+        },
+    )
+
+    assert result["type"] == "form"
+    assert result["errors"] == {CONF_TTS_MQTT_REPLY_TOPIC: "same_topic"}
+    assert dict(hass.config_entries.async_get_entry(entry.entry_id).options) == {}
+    component = Path(__file__).parent.parent / "custom_components" / "soniox"
+    for name in ("strings.json", "translations/en.json", "translations/nl.json"):
+        strings = json.loads((component / name).read_text(encoding="utf-8"))
+        assert strings["options"]["error"]["same_topic"]
+
+
+async def test_options_missing_reply_timings_fields_keep_saved_values(
+    hass, aioclient_mock
+):
+    _mock_catalog(aioclient_mock)
+    saved = {CONF_TTS_MQTT_REPLY_TIMINGS: True, CONF_TTS_MQTT_REPLY_TOPIC: "a/b"}
+    entry = _entry(hass, options=saved)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], dict(_BASE_FORM)
+    )
+
+    assert result["type"] == "create_entry"
+    updated = hass.config_entries.async_get_entry(entry.entry_id)
+    assert updated.options[CONF_TTS_MQTT_REPLY_TIMINGS] is True
+    assert updated.options[CONF_TTS_MQTT_REPLY_TOPIC] == "a/b"

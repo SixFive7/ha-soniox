@@ -51,8 +51,10 @@
           "stt_wake_word_guard": "Keep listening after a wake-word leftover",
           "stt_home_context": "Send home names to Soniox (exposed entities, aliases, areas and floors)",
           "stt_mqtt_live_words": "Publish live words over MQTT",
-          "stt_mqtt_satellites": "Live words only from these voice devices",
+          "stt_mqtt_satellites": "Live words and reply timings only for these voice devices",
           "stt_mqtt_topic": "MQTT topic for the live words",
+          "tts_mqtt_reply_timings": "Publish reply timings over MQTT",
+          "tts_mqtt_reply_topic": "MQTT topic for the reply timings",
           "tts_model": "TTS model",
           "tts_voice": "Default TTS voice",
           "tts_language": "Default TTS language",
@@ -69,8 +71,10 @@
           "stt_max_command_seconds": "While Soniox ends the turn, the turn ends with what was heard after this much audio, even when Soniox has not detected the end of speech.",
           "stt_wake_word_guard": "While Soniox ends the turn: when the first thing Soniox hears is one short word that ends within 1.5 seconds, often the tail of the wake word, a pause after it does not end the turn. If nothing more is said within the STT endpoint max delay, the turn ends with that word. One word that answers a question of the assistant ends the turn at once.",
           "stt_mqtt_live_words": "While the realtime Speech-to-Text entity listens, publish the words Soniox hears so far through Home Assistant's MQTT integration, so a display can show them as they are spoken: a start, the current text at most every 100 ms and an end with the final text, as JSON. Text only, never audio; QoS 0, not retained. Nothing is published while MQTT is not set up. Any client allowed to subscribe to the topic can read the words.",
-          "stt_mqtt_satellites": "Publish only what is spoken to the Assist satellites chosen here. For every other satellite, browser or phone nothing goes out at all, not even that somebody speaks, and neither does it when Home Assistant does not show where a command comes from. Leave it empty to publish the words of everybody who uses this entity.",
+          "stt_mqtt_satellites": "Publish only what is spoken to the Assist satellites chosen here, and only the timings of the replies to them. For every other satellite, browser or phone nothing goes out at all, not even that somebody speaks, and neither does it when Home Assistant does not show where a command comes from or for which device a reply is. Leave it empty to publish for everybody who uses these entities.",
           "stt_mqtt_topic": "The topic of those messages, without the wildcards + and #. Empty means soniox/live.",
+          "tts_mqtt_reply_timings": "While the Text-to-Speech entity speaks a reply, ask Soniox when each character sounds and publish that through Home Assistant's MQTT integration, so a display can follow the reply as it plays: a start with the voice device the reply is for, the characters with their times at most every 100 ms, and an end, as JSON. For mp3, wav and PCM audio only. Text only, never audio; QoS 0, not retained. Nothing is published while MQTT is not set up, nor for a reply that Home Assistant plays from its cache. Any client allowed to subscribe to the topic can read the replies.",
+          "tts_mqtt_reply_topic": "The topic of those messages, without the wildcards + and #. Empty means soniox/reply.",
           "tts_reduce_silence": "Soniox leaves less silence between the words. The words themselves keep their speed.",
           "endpoint_sensitivity": "How easily Soniox takes a pause for the end of what you say. Below 0 it waits longer before it decides; Soniox advises against that while the latency adjustment level is above 0."
         }
@@ -78,7 +82,8 @@
     },
     "error": {
       "cannot_connect": "Could not refresh the Soniox voice catalog.",
-      "invalid_topic": "Enter an MQTT topic without the wildcards + and #, that does not start with $."
+      "invalid_topic": "Enter an MQTT topic without the wildcards + and #, that does not start with $.",
+      "same_topic": "Enter a topic other than that of the live words: a receiver tells the two apart by their topics."
     }
   },
   "entity": {
@@ -121,6 +126,9 @@
       },
       "stt_mqtt_live_words": {
         "name": "Live words"
+      },
+      "tts_mqtt_reply_timings": {
+        "name": "Reply timings"
       }
     }
   }

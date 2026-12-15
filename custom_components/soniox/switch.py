@@ -13,10 +13,12 @@ from .const import (
     CONF_STT_LANGUAGE_IDENTIFICATION,
     CONF_STT_MQTT_LIVE_WORDS,
     CONF_STT_WAKE_WORD_GUARD,
+    CONF_TTS_MQTT_REPLY_TIMINGS,
     CONF_TTS_REDUCE_SILENCE,
     DEFAULT_STT_LANGUAGE_IDENTIFICATION,
     DEFAULT_STT_MQTT_LIVE_WORDS,
     DEFAULT_STT_WAKE_WORD_GUARD,
+    DEFAULT_TTS_MQTT_REPLY_TIMINGS,
     DEFAULT_TTS_REDUCE_SILENCE,
 )
 from .entity import SonioxSettingEntity
@@ -41,6 +43,9 @@ async def async_setup_entry(
             ),
             SonioxSwitch(entry, CONF_STT_WAKE_WORD_GUARD, DEFAULT_STT_WAKE_WORD_GUARD),
             SonioxSwitch(entry, CONF_STT_MQTT_LIVE_WORDS, DEFAULT_STT_MQTT_LIVE_WORDS),
+            SonioxSwitch(
+                entry, CONF_TTS_MQTT_REPLY_TIMINGS, DEFAULT_TTS_MQTT_REPLY_TIMINGS
+            ),
         ]
     )
 
