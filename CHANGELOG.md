@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.1.7 (2026-12-15)
+
+> Fork release of [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox),
+> branch `mirror657`, on top of `0.3.1-mirror657.6`.
+
+### Changed
+
+- The fork's versions are numbered `0.3.1.N` from this release on. Home
+  Assistant's version library does not order versions of the form
+  `0.3.1-mirror657.N`, so a new fork release never showed as an update in
+  Home Assistant, and an update routine that installs what Home Assistant
+  offers never installed one. `0.3.1.7` is ordered above
+  `0.3.1-mirror657.6`, and each later `0.3.1.N` above the one before, so
+  from now on a new release shows as an update. The code is that of
+  `0.3.1-mirror657.6`.
+
 ## 0.3.1-mirror657.6 (2026-12-15)
 
 > Fork release of [SixFive7/ha-soniox](https://github.com/SixFive7/ha-soniox),
