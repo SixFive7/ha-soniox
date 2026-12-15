@@ -202,8 +202,8 @@ changes five things.
     published, and nothing at all for a reply whose device Home Assistant does
     not show.
 
-See [CHANGELOG.md](CHANGELOG.md) (`0.3.1-mirror657.1` to `0.3.1-mirror657.4`,
-and Unreleased) for the details.
+See [CHANGELOG.md](CHANGELOG.md) (`0.3.1-mirror657.1` to `0.3.1-mirror657.5`)
+for the details.
 
 ---
 
